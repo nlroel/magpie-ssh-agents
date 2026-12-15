@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createService, startService } from "../lib/service.mjs"
+import { createService, pageAuthToken, startService } from "../lib/service.mjs"
 
 const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "..", "package.json"), "utf8"))
 const b64 = (s) => Buffer.from(String(s ?? ""), "utf8").toString("base64")
@@ -78,6 +78,30 @@ let transportCalls = 0
 let failTransport = false
 let listModelsCalls = []
 let agentConfigCalls = 0
+let cliCalls = []
+let gatewayKeySecret = "sk-opt"
+let gatewayKeyId = "1234567890abcdef12345678"
+const GATEWAY_KEY_NAME = "SSH Agents"
+let gatewayKeyRows = []
+
+function fakeMagpieRunner(args) {
+  cliCalls.push(args)
+  if (args[0] === "gateway-key" && args[1] === "list") {
+    const masked = `sk-magpie-key-…${gatewayKeySecret.slice(-6)}`
+    const row = { id: gatewayKeyId, name: GATEWAY_KEY_NAME, state: "enabled", masked, limit: "-", models: "all", accounts: "all", access: "full" }
+    gatewayKeyRows = gatewayKeySecret ? [row] : []
+    const line = (r) => `${r.id}  ${r.name}  ${r.state}  ${r.masked}  ${r.limit}  ${r.models}  ${r.accounts}  ${r.access}`
+    return { code: 0, stdout: `ID  NAME  STATE  GATEWAY KEY  LIMIT  MODELS  ACCOUNTS  ACCESS\n${gatewayKeyRows.map(line).join("\n")}\n`, stderr: "" }
+  }
+  if (args[0] === "gateway-key" && (args[1] === "add" || args[1] === "rotate")) {
+    gatewayKeySecret = `sk-magpie-key-new${gatewayKeySecret.slice(-6)}`
+    return { code: 0, stdout: `${gatewayKeySecret}\n`, stderr: "" }
+  }
+  if (args[0] === "plugin" && args[1] === "options") {
+    return { code: 0, stdout: "✓ options set\n", stderr: "" }
+  }
+  return { code: 1, stdout: "", stderr: `unexpected ${args.join(" ")}` }
+}
 const savedEnv = {}
 
 const AUTH = () => ({ "x-magpie-ssh-token": service.token, "content-type": "application/json" })
@@ -107,6 +131,10 @@ beforeAll(() => {
   fs.mkdirSync(path.join(xdgDir, "magpie"), { recursive: true })
   fs.mkdirSync(cfgDir, { recursive: true })
   fs.writeFileSync(
+    path.join(cfgDir, "plugins.json"),
+    JSON.stringify({ plugins: [{ spec: pkg.name, options: { port: 0, gatewayKey: "sk-opt" } }] }, null, 2)
+  )
+  fs.writeFileSync(
     path.join(xdgDir, "magpie", "settings.json"),
     JSON.stringify({ lan: true, allowIPs: ["10.0.0.5"], lanKey: "lan-key" })
   )
@@ -124,6 +152,7 @@ beforeAll(() => {
       dataDir,
       configDir: cfgDir,
       port: 0,
+      magpieRunner: fakeMagpieRunner,
       transportFactory: () => ({
         async run(script) {
           transportCalls++
@@ -181,7 +210,7 @@ describe("service HTTP surface", () => {
     expect(health.status).toBe(200)
     const h = await health.json()
     expect(h).toMatchObject({ app: "magpie-ssh-agents", protocol: 1, version: pkg.version })
-    expect(typeof h.pid).toBe("number")
+    expect(h.pid).toBeUndefined()
 
     const bootRes = await api("/api/bootstrap")
     expect(bootRes.status).toBe(200)
@@ -227,8 +256,11 @@ describe("service HTTP surface", () => {
 
     const evilOrigin = await api("/api/bootstrap", undefined, { ...AUTH(), origin: "https://evil.example" })
     expect(evilOrigin.status).toBe(403)
-    const nullOrigin = await api("/api/bootstrap", undefined, { origin: "null" })
-    expect(nullOrigin.status).toBe(401)
+    const nullOrigin = await api("/api/bootstrap", undefined, { ...AUTH(), origin: "null" })
+    expect(nullOrigin.status).toBe(200)
+    expect(nullOrigin.headers.get("access-control-allow-origin")).toBe("null")
+    const nullNoToken = await api("/api/bootstrap", undefined, { origin: "null" })
+    expect(nullNoToken.status).toBe(401)
     const localhostOrigin = await api("/api/bootstrap", undefined, { ...AUTH(), origin: `http://localhost:${service.port}` })
     expect(localhostOrigin.status).toBe(200)
     expect(localhostOrigin.headers.get("access-control-allow-origin")).toBe(`http://localhost:${service.port}`)
@@ -246,8 +278,11 @@ describe("service HTTP surface", () => {
     expect((await api("/api/bootstrap", undefined, { authorization: `Bearer ${service.token}` })).status).toBe(200)
   })
 
-  test("serves the UI with nonce CSP, injected config and safe static assets", async () => {
-    const page = await fetch(`${baseUrl}/?theme=dark&lang=zh-CN&uiOrigin=${encodeURIComponent("http://127.0.0.1:1111")}`)
+  test("serves the UI only with the page capability and safe CSP", async () => {
+    const pageToken = pageAuthToken("sk-opt")
+    expect((await fetch(`${baseUrl}/`)).status).toBe(401)
+    expect((await fetch(`${baseUrl}/?t=wrong`)).status).toBe(401)
+    const page = await fetch(`${baseUrl}/?t=${pageToken}&theme=dark&lang=zh-CN`)
     expect(page.status).toBe(200)
     const html = await page.text()
     expect(html).toContain("window.__SSH_AGENTS__")
@@ -255,17 +290,19 @@ describe("service HTTP surface", () => {
     expect(html).toContain('"theme":"dark"')
     expect(html).toContain('"lang":"zh-CN"')
     expect(html).toContain(`"version":"${pkg.version}"`)
-    expect(html).toContain('"uiOrigin":"http://127.0.0.1:1111"')
+    expect(html).not.toContain("uiOrigin")
     const csp = page.headers.get("content-security-policy")
     expect(csp).toContain("nonce-")
     expect(csp).toContain("object-src 'none'")
-    expect(csp).toContain("http://127.0.0.1:1111")
+    expect(csp).toContain("frame-ancestors 'self' http://wails.localhost")
+    expect(csp).not.toContain("evil.example")
     expect(page.headers.get("x-content-type-options")).toBe("nosniff")
 
-    expect((await fetch(`${baseUrl}/?uiOrigin=${encodeURIComponent("https://x.example/path")}`)).status).toBe(400)
-    expect((await fetch(`${baseUrl}/?uiOrigin=${encodeURIComponent("javascript:alert(1)")}`)).status).toBe(400)
-    expect((await fetch(`${baseUrl}/?uiOrigin=${encodeURIComponent("http://*.example")}`)).status).toBe(400)
-    const langPage = await fetch(`${baseUrl}/?theme=purple&lang=${encodeURIComponent("</script><img>")}&uiOrigin=${encodeURIComponent("http://127.0.0.1:1111")}`)
+    // uiOrigin no longer widens the CSP
+    const widened = await fetch(`${baseUrl}/?t=${pageToken}&uiOrigin=${encodeURIComponent("http://evil.example:8080")}`)
+    expect(widened.status).toBe(200)
+    expect(widened.headers.get("content-security-policy")).not.toContain("evil.example")
+    const langPage = await fetch(`${baseUrl}/?t=${pageToken}&theme=purple&lang=${encodeURIComponent("</script><img>")}`)
     const langHtml = await langPage.text()
     expect(langHtml).not.toContain('"theme":"purple"')
     expect(langHtml).toContain('\\u003c/script>')
@@ -282,10 +319,45 @@ describe("service HTTP surface", () => {
       expect(r.status).toBe(200)
       expect(r.headers.get("content-type")).toContain(type)
       expect(r.headers.get("cache-control")).toBe("no-store")
+      expect(r.headers.get("access-control-allow-origin")).toBeNull()
     }
     expect((await fetch(`${baseUrl}/icons/unknown.svg`)).status).toBe(404)
     expect((await fetch(`${baseUrl}/missing.js`)).status).toBe(404)
     expect((await fetch(`${baseUrl}/../package.json`)).status).toBe(404)
+  })
+
+  test("gateway key rotation stores the key locally without rewriting plugin options or breaking the page capability", async () => {
+    cliCalls = []
+    const info = await api("/api/gateway-key")
+    expect(info.status).toBe(200)
+    expect(info.data).toMatchObject({
+      configured: true,
+      keySource: "options",
+      listed: true,
+      id: gatewayKeyId,
+      name: "SSH Agents",
+      state: "enabled",
+    })
+    expect(info.data.masked).toContain("…")
+    expect(info.data.masked).not.toBe("sk-opt")
+
+    const rotated = await api("/api/gateway-key/rotate", {})
+    expect(rotated.status).toBe(200)
+    // the page capability stays stable across rotation; plugins.json is untouched
+    expect(rotated.data).toMatchObject({ ok: true, created: false, configured: true, pageToken: pageAuthToken("sk-opt") })
+    expect(cliCalls.some((c) => c[0] === "gateway-key" && c[1] === "rotate" && c[2] === gatewayKeyId)).toBe(true)
+    expect(cliCalls.some((c) => c[0] === "plugin" && c[1] === "options")).toBe(false)
+    expect((await fetch(`${baseUrl}/?t=${rotated.data.pageToken}`)).status).toBe(200)
+    expect((await fetch(`${baseUrl}/?t=${pageAuthToken("sk-opt")}`)).status).toBe(200)
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "gateway-key.json"), "utf8"))
+    expect(stored.key).toBe(gatewayKeySecret)
+    expect(stored.optionKey).toBe("sk-opt")
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(dataDir, "gateway-key.json")).mode & 0o777).toBe(0o600)
+    }
+    expect((await api("/api/bootstrap")).data.gateway.hasKey).toBe(true)
+    const after = await api("/api/gateway-key")
+    expect(after.data).toMatchObject({ configured: true, keySource: "stored", listed: true })
   })
 
   test("API validation errors and unsupported routes return JSON errors", async () => {
@@ -296,6 +368,12 @@ describe("service HTTP surface", () => {
     expect((await api("/api/nope")).status).toBe(404)
     expect((await api("/api/nope")).data.error).toBe("未找到接口")
     expect((await api("/api/probe", {})).status).toBe(400)
+    expect((await api("/api/probe", {})).data.error).toBe("缺少 serverId")
+    const en = await api("/api/probe", {}, { ...AUTH(), "x-magpie-lang": "en" })
+    expect(en.status).toBe(400)
+    expect(en.data.error).toBe("Missing serverId")
+    const enBadHost = await api("/api/servers", { servers: [{ host: "-oProxyCommand=x" }] }, { ...AUTH(), "x-magpie-lang": "en" })
+    expect(enBadHost.data.error).toContain("SSH host")
     expect((await api("/api/probe", { serverId: "missing" })).status).toBe(400)
     expect((await api("/api/connect", {})).status).toBe(400)
     expect((await api("/api/disconnect", { serverId: "x" })).status).toBe(400)
@@ -414,7 +492,9 @@ describe("service HTTP surface", () => {
     expect(cleared.status).toBe(200)
     expect(cleared.data.exposed).toEqual([])
     expect(fs.existsSync(agentDir)).toBe(false)
-    expect(JSON.parse(fs.readFileSync(path.join(cfgDir, "plugins.json"), "utf8")).plugins).toEqual([])
+    expect(JSON.parse(fs.readFileSync(path.join(cfgDir, "plugins.json"), "utf8")).plugins).toEqual([
+      { spec: pkg.name, options: { port: 0, gatewayKey: "sk-opt" } },
+    ])
   })
 
   test("token persists across service instances and legacy files are cleaned up", () => {
@@ -450,8 +530,11 @@ describe("service HTTP surface", () => {
 })
 
 describe("startService lifecycle", () => {
-  test("starts on port 0, attaches to an existing healthy instance, validates ports and closes", async () => {
+  test("starts on port 0, auto-creates a gateway key, attaches to an existing healthy instance, validates ports and closes", async () => {
     const startTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-agents-start-"))
+    const startCfg = path.join(startTmp, "cfg")
+    fs.mkdirSync(startCfg, { recursive: true })
+    fs.writeFileSync(path.join(startCfg, "plugins.json"), JSON.stringify({ plugins: [{ spec: pkg.name }] }))
     const prevData = process.env.MAGPIE_SSH_AGENTS_DATA
     const prevXdg = process.env.XDG_CONFIG_HOME
     process.env.MAGPIE_SSH_AGENTS_DATA = path.join(startTmp, "data")
@@ -461,12 +544,23 @@ describe("startService lifecycle", () => {
       await expect(startService({ port: 70000 })).rejects.toThrow("Invalid port")
       await expect(startService({ port: "abc" })).rejects.toThrow("Invalid port")
 
-      first = await startService({ port: 0 })
+      cliCalls = []
+      first = await startService({ port: 0 }, { configDir: startCfg, magpieRunner: fakeMagpieRunner })
       expect(first.port).toBeGreaterThan(0)
       expect(typeof first.close).toBe("function")
       const health = await fetch(`http://127.0.0.1:${first.port}/api/health`)
       expect(health.status).toBe(200)
       expect((await health.json()).app).toBe("magpie-ssh-agents")
+      expect(cliCalls.some((c) => c[0] === "gateway-key" && (c[1] === "add" || c[1] === "rotate"))).toBe(true)
+      expect(cliCalls.some((c) => c[0] === "plugin" && c[1] === "options")).toBe(false)
+      const pluginDoc = JSON.parse(fs.readFileSync(path.join(startCfg, "plugins.json"), "utf8"))
+      const pageKey = pluginDoc.plugins.find((p) => p.spec === pkg.name)?.options?.pageKey
+      expect(pageKey).toMatch(/^[a-f0-9]{48}$/)
+      const keyRes = await fetch(`http://127.0.0.1:${first.port}/api/gateway-key`, {
+        headers: { "x-magpie-ssh-token": first.token },
+      })
+      expect((await keyRes.json()).configured).toBe(true)
+      expect((await fetch(`http://127.0.0.1:${first.port}/?t=${pageAuthToken(pageKey)}`)).status).toBe(200)
 
       const attached = await startService({ port: first.port })
       expect(attached.attached).toBe(true)
@@ -480,6 +574,55 @@ describe("startService lifecycle", () => {
     } finally {
       try {
         first?.close()
+      } catch {}
+      if (prevData === undefined) delete process.env.MAGPIE_SSH_AGENTS_DATA
+      else process.env.MAGPIE_SSH_AGENTS_DATA = prevData
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = prevXdg
+      fs.rmSync(startTmp, { recursive: true, force: true })
+    }
+  }, 30000)
+
+  test("migrates an existing gatewayKey option to pageKey and the internal key file", async () => {
+    const startTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-agents-migrate-"))
+    const startCfg = path.join(startTmp, "cfg")
+    fs.mkdirSync(startCfg, { recursive: true })
+    const pluginsFile = path.join(startCfg, "plugins.json")
+    fs.writeFileSync(
+      pluginsFile,
+      JSON.stringify({ plugins: [{ spec: pkg.name, options: { port: 0, gatewayKey: "sk-migrate-old" } }] })
+    )
+    const prevData = process.env.MAGPIE_SSH_AGENTS_DATA
+    const prevXdg = process.env.XDG_CONFIG_HOME
+    process.env.MAGPIE_SSH_AGENTS_DATA = path.join(startTmp, "data")
+    process.env.XDG_CONFIG_HOME = startTmp
+    let svc
+    try {
+      svc = await startService(
+        { port: 0, gatewayKey: "sk-migrate-old" },
+        {
+          configDir: startCfg,
+          magpieRunner: async () => {
+            throw new Error("CLI should not be called for an existing key")
+          },
+        }
+      )
+      const doc = JSON.parse(fs.readFileSync(pluginsFile, "utf8"))
+      const options = doc.plugins.find((p) => p.spec === pkg.name).options
+      expect(options.port).toBe(0)
+      expect(options.gatewayKey).toBeUndefined()
+      expect(options.pageKey).toMatch(/^[a-f0-9]{48}$/)
+      const stored = JSON.parse(fs.readFileSync(path.join(startTmp, "data", "gateway-key.json"), "utf8"))
+      expect(stored).toMatchObject({ key: "sk-migrate-old", optionKey: "" })
+      expect((await fetch(`http://127.0.0.1:${svc.port}/?t=${pageAuthToken(options.pageKey)}`)).status).toBe(200)
+      expect((await fetch(`http://127.0.0.1:${svc.port}/?t=${pageAuthToken("sk-migrate-old")}`)).status).toBe(401)
+      const info = await fetch(`http://127.0.0.1:${svc.port}/api/gateway-key`, {
+        headers: { "x-magpie-ssh-token": svc.token },
+      })
+      expect((await info.json()).configured).toBe(true)
+    } finally {
+      try {
+        svc?.close()
       } catch {}
       if (prevData === undefined) delete process.env.MAGPIE_SSH_AGENTS_DATA
       else process.env.MAGPIE_SSH_AGENTS_DATA = prevData

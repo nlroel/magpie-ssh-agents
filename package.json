@@ -1,6 +1,6 @@
 {
   "name": "magpie-ssh-agents",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Magpie page + agent plugin: auto-discover agents on SSH servers and expose them on Magpie's Agents page like WSL",
   "type": "module",
   "license": "MIT",
@@ -33,7 +33,7 @@
   },
   "engines": {
     "bun": ">=1.4.2",
-    "magpie": ">=0.1.1340"
+    "magpie": ">=0.1.5054"
   },
   "magpie": {
     "name": "SSH Agents",
@@ -55,7 +55,9 @@
       }
     },
     "options": {
-      "port": 3489
+      "port": 3489,
+      "gatewayKey": "",
+      "gatewayUrl": ""
     },
     "permissions": []
   }

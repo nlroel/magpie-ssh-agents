@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import vm from "node:vm"
 import { fileURLToPath } from "node:url"
+import { pageAuthToken } from "../lib/service.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const PAGE = path.join(ROOT, "page")
@@ -34,6 +35,7 @@ function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agen
   const loc = new URL(href)
   const sandbox = {
     URL,
+    TextEncoder,
     setTimeout: (fn, ms) => {
       timers.push({ fn, ms })
       return timers.length
@@ -127,7 +129,8 @@ describe("page package metadata and PR page rules", () => {
     expect(notices).toMatch(/MIT License/)
     expect(readme).toContain("## English")
     expect(readme).toContain("## 中文说明")
-    expect(readme).toContain("@magpie-community/page-ssh-agents")
+    expect(readme).toContain("magpie plugin add .")
+    expect(readme).toContain("gatewayKey")
     expect(readme).toContain("THIRD_PARTY_NOTICES.md")
     expect(readme).toMatch(/What it reads and writes/)
     expect(readme).not.toContain("�")
@@ -172,29 +175,50 @@ describe("page package metadata and PR page rules", () => {
     expect(bootSrc).toMatch(/window\.magpie\?\.options\?\.get\?\.\(\)/)
   })
 
-  test("launcher defaults to 127.0.0.1:3489 and draws its copy from the language it is given", async () => {
-    const ctx = runBoot()
+  test("launcher asks for the gatewayKey option before opening the UI", async () => {
+    const ctx = runBoot({
+      magpie: {
+        ready: Promise.resolve({ dark: false, lang: "zh-CN" }),
+        options: { get: async () => ({}) },
+      },
+    })
+    await ctx.flush()
+    expect(ctx.replaced).toEqual([])
+    expect(ctx.els.status.textContent).toContain("gatewayKey")
+    expect(ctx.sandbox.document.title).toBe("SSH 远端 Agent")
+  })
+
+  test("launcher defaults to 127.0.0.1:3489 with a page capability derived from gatewayKey", async () => {
+    const ctx = runBoot({
+      magpie: {
+        ready: Promise.resolve(undefined),
+        options: { get: async () => ({ gatewayKey: "sk-page" }) },
+      },
+    })
     await ctx.flush()
     expect(ctx.replaced).toHaveLength(1)
-    expect(ctx.replaced[0]).toBe("http://127.0.0.1:3489/?uiOrigin=http%3A%2F%2F127.0.0.1%3A3489")
+    const url = new URL(ctx.replaced[0])
+    expect(url.origin).toBe("http://127.0.0.1:3489")
+    expect(url.searchParams.get("t")).toBe(pageAuthToken("sk-page"))
+    expect(url.searchParams.get("uiOrigin")).toBeNull()
     expect(ctx.sandbox.document.title).toBe("SSH Agents")
     expect(ctx.sandbox.document.documentElement.lang).toBe("en")
     expect(ctx.els.title.textContent).toBe("SSH Agents")
-    expect(ctx.els.status.textContent).toBe("Connecting to SSH Agents…")
   })
 
   test("launcher honors port, dark/light theme and language from Magpie", async () => {
     const ctx = runBoot({
       magpie: {
         ready: Promise.resolve({ dark: true, lang: "zh-CN" }),
-        options: { get: async () => ({ port: 4123 }) },
+        options: { get: async () => ({ port: 4123, gatewayKey: "sk-page" }) },
       },
     })
     await ctx.flush()
     expect(ctx.replaced).toHaveLength(1)
     const url = new URL(ctx.replaced[0])
     expect(url.origin).toBe("http://127.0.0.1:4123")
-    expect(url.searchParams.get("uiOrigin")).toBe("http://127.0.0.1:4123")
+    expect(url.searchParams.get("t")).toBe(pageAuthToken("sk-page"))
+    expect(url.searchParams.get("uiOrigin")).toBeNull()
     expect(url.searchParams.get("theme")).toBe("dark")
     expect(url.searchParams.get("lang")).toBe("zh-CN")
     expect(ctx.sandbox.document.title).toBe("SSH 远端 Agent")
@@ -206,7 +230,7 @@ describe("page package metadata and PR page rules", () => {
     const ctx = runBoot({
       magpie: {
         ready: Promise.resolve({ dark: false, lang: "zh-TW" }),
-        options: { get: async () => ({}) },
+        options: { get: async () => ({ gatewayKey: "sk-page" }) },
       },
     })
     await ctx.flush()
@@ -221,12 +245,12 @@ describe("page package metadata and PR page rules", () => {
     expect(ctx.els.status.textContent).toBe("Connecting to SSH Agents…")
   })
 
-  test("launcher prefers window.magpie.service and forwards the Magpie origin", async () => {
+  test("launcher prefers window.magpie.service for Magpie web", async () => {
     const ctx = runBoot({
       href: "https://magpie.example/_magpie/plugin/abc/page/index.html",
       magpie: {
         ready: Promise.resolve({ dark: true, lang: "en" }),
-        options: { get: async () => ({ port: 4123 }) },
+        options: { get: async () => ({ port: 4123, gatewayKey: "sk-page" }) },
         service: "/_magpie/plugin/abc/_magpie/service/",
       },
     })
@@ -235,7 +259,7 @@ describe("page package metadata and PR page rules", () => {
     const url = new URL(ctx.replaced[0])
     expect(url.origin).toBe("https://magpie.example")
     expect(url.pathname).toBe("/_magpie/plugin/abc/_magpie/service/")
-    expect(url.searchParams.get("uiOrigin")).toBe("https://magpie.example")
+    expect(url.searchParams.get("t")).toBe(pageAuthToken("sk-page"))
     expect(url.searchParams.get("theme")).toBe("dark")
     expect(url.searchParams.get("lang")).toBe("en")
   })
@@ -243,7 +267,10 @@ describe("page package metadata and PR page rules", () => {
   test("launcher refuses remote hostnames without a Magpie service URL", async () => {
     const ctx = runBoot({
       href: "https://magpie.example/_magpie/plugin/abc/page/index.html",
-      magpie: { ready: Promise.resolve({ dark: true, lang: "zh-CN" }) },
+      magpie: {
+        ready: Promise.resolve({ dark: true, lang: "zh-CN" }),
+        options: { get: async () => ({ gatewayKey: "sk-page" }) },
+      },
     })
     await ctx.flush()
     expect(ctx.replaced).toEqual([])
@@ -255,7 +282,7 @@ describe("page package metadata and PR page rules", () => {
       const ctx = runBoot({
         magpie: {
           ready: Promise.resolve({ dark: false, lang: "en" }),
-          options: { get: async () => ({ port }) },
+          options: { get: async () => ({ port, gatewayKey: "sk-page" }) },
         },
       })
       await ctx.flush()
@@ -265,7 +292,12 @@ describe("page package metadata and PR page rules", () => {
   })
 
   test("local fallback shows the copyable service URL after four seconds", async () => {
-    const ctx = runBoot()
+    const ctx = runBoot({
+      magpie: {
+        ready: Promise.resolve(undefined),
+        options: { get: async () => ({ gatewayKey: "sk-page" }) },
+      },
+    })
     await ctx.flush()
     expect(ctx.timers).toHaveLength(1)
     expect(ctx.timers[0].ms).toBe(4000)
@@ -295,6 +327,10 @@ describe("host-served UI static safety", () => {
 
   test("ui/app.js authenticates every API call with the injected token and calls only local API paths", () => {
     expect(uiApp).toContain('"x-magpie-ssh-token": CFG.token')
+    expect(uiApp).toContain('"x-magpie-lang": state.lang || "zh"')
+    // the page shows only key availability and rotation, never key text
+    expect(uiApp).not.toContain("key.masked")
+    expect(uiApp).not.toContain("key-mask")
     expect(uiApp.match(/\bfetch\s*\(/g)).toHaveLength(1)
     expect(uiApp).not.toMatch(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts/)
     expect(uiApp).not.toMatch(/window\.open/)

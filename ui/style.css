@@ -79,6 +79,27 @@ code,
   color: var(--magpie-faint, #b9b9c2);
 }
 
+.gateway-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.gateway-key-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.btn.danger-armed {
+  color: var(--magpie-red, #d64545);
+  border-color: color-mix(in srgb, var(--magpie-red, #d64545) 45%, var(--magpie-line, #e3e3e8));
+  background: var(--magpie-red-soft, #fbe9e9);
+}
+
 /* ── layout ─────────────────────────────────────────────── */
 
 .layout {

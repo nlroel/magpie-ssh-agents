@@ -188,6 +188,29 @@ describe("server normalization and store persistence", () => {
     }
   })
 
+  test("Store re-validates servers read from disk", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "store-"))
+    try {
+      fs.writeFileSync(
+        path.join(tmp, "servers.json"),
+        JSON.stringify({
+          servers: [
+            { id: "aaaaaaaa", host: "-oProxyCommand=evil" },
+            { id: "bbbbbbbb", host: "ok-box", port: "2222" },
+            { host: "ok-two" },
+            { host: "bad-port", port: 70000 },
+          ],
+        })
+      )
+      const store = new Store(tmp)
+      expect(store.listServers().map((s) => s.host)).toEqual(["ok-box", "ok-two"])
+      expect(store.listServers()[0]).toMatchObject({ id: "bbbbbbbb", port: 2222 })
+      expect(store.listServers()[1].id).toMatch(/^[a-f0-9]{8}$/)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
   test("probe cache persists, drops removed servers and tolerates corrupt files", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "store-"))
     try {

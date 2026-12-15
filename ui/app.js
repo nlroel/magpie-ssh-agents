@@ -15,6 +15,24 @@
       lanOff: "局域网未开启",
       keyReady: "密钥可用",
       keyMissing: "缺少密钥",
+      keyRotate: "轮换密钥",
+      keyCreate: "创建密钥",
+      keyConfirmRotate: "确认轮换？",
+      keyRotating: "轮换中…",
+      keyRotated: "网关密钥已轮换，已连接的 agent 会自动同步新密钥",
+      keyCreated: "已创建网关密钥",
+      keyNotListed: "未在 Magpie 网关密钥列表中找到",
+      keyCliError: "无法读取网关密钥",
+      activityProbe: "探测 {name}：{agents}",
+      activityNoAgents: "未发现 agent",
+      activityProbeFailed: "探测 {name} 失败：{msg}",
+      activityProbeError: "探测失败：{msg}",
+      activityRediscover: "重新发现 {n} 台服务器",
+      activityRediscoverFailed: "重新发现失败：{msg}",
+      activityServerAdded: "添加服务器 {name}",
+      activityServerUpdated: "更新服务器 {name}",
+      activityServerRemoved: "删除服务器 {name}",
+      activityImported: "从 ~/.ssh/config 添加 {alias}",
       loading: "正在加载…",
       loadFailed: "加载失败：{msg}",
       retry: "重试",
@@ -94,6 +112,24 @@
       lanOff: "LAN off",
       keyReady: "key ready",
       keyMissing: "no key",
+      keyRotate: "Rotate key",
+      keyCreate: "Create key",
+      keyConfirmRotate: "Confirm rotate?",
+      keyRotating: "Rotating…",
+      keyRotated: "Gateway key rotated; connected agents will sync the new key",
+      keyCreated: "Gateway key created",
+      keyNotListed: "not found in Magpie's gateway key list",
+      keyCliError: "Could not read gateway keys",
+      activityProbe: "Probed {name}: {agents}",
+      activityNoAgents: "no agents found",
+      activityProbeFailed: "Probe {name} failed: {msg}",
+      activityProbeError: "Probe failed: {msg}",
+      activityRediscover: "Rediscovered {n} server(s)",
+      activityRediscoverFailed: "Rediscover failed: {msg}",
+      activityServerAdded: "Added server {name}",
+      activityServerUpdated: "Updated server {name}",
+      activityServerRemoved: "Removed server {name}",
+      activityImported: "Added {alias} from ~/.ssh/config",
       loading: "Loading…",
       loadFailed: "Failed to load: {msg}",
       retry: "Retry",
@@ -180,6 +216,7 @@
     ready: false,
     error: "",
     gateway: null,
+    gatewayKey: null,
     servers: [],
     sshHosts: [],
     exposed: [],
@@ -298,7 +335,7 @@
   }
 
   async function api(path, { method = "GET", body } = {}) {
-    const headers = { "x-magpie-ssh-token": CFG.token }
+    const headers = { "x-magpie-ssh-token": CFG.token, "x-magpie-lang": state.lang || "zh" }
     if (body !== undefined) headers["content-type"] = "application/json"
     let res
     try {
@@ -396,15 +433,22 @@
       errText = res.error || ""
       if (ok) {
         const names = (res.probe?.agents || []).filter((a) => a.detected).map((a) => a.name)
-        addActivity(`探测 ${server?.name || id}：${names.length ? names.join("、") : "未发现 agent"}`, "info", false)
+        addActivity(
+          t("activityProbe", {
+            name: server?.name || id,
+            agents: names.length ? names.join(state.lang === "zh" ? "、" : ", ") : t("activityNoAgents"),
+          }),
+          "info",
+          false
+        )
       } else {
-        addActivity(`探测 ${server?.name || id} 失败：${errText}`, "error", false)
+        addActivity(t("activityProbeFailed", { name: server?.name || id, msg: errText }), "error", false)
       }
     } catch (e) {
       const server = state.servers.find((s) => s.id === id)
       if (server) server.probe = { ok: false, error: e.message, agents: [] }
       errText = e.message
-      addActivity(`探测失败：${e.message}`, "error", false)
+      addActivity(t("activityProbeError", { msg: e.message }), "error", false)
     } finally {
       delete state.busy[bkey]
       render()
@@ -420,10 +464,10 @@
       const res = await api("api/rescan", { method: "POST", body: {} })
       if (res.servers) state.servers = res.servers
       if (res.exposed) state.exposed = res.exposed
-      addActivity(`重新发现 ${state.servers.length} 台服务器`, "info", false)
+      addActivity(t("activityRediscover", { n: state.servers.length }), "info", false)
       toast("ok", t("rescanDone"))
     } catch (e) {
-      addActivity(`重新发现失败：${e.message}`, "error", false)
+      addActivity(t("activityRediscoverFailed", { msg: e.message }), "error", false)
       toast("err", e.message)
     } finally {
       delete state.busy.rescan
@@ -507,7 +551,7 @@
       }
       state.modal = null
       if (newId) state.selectedId = newId
-      addActivity(`${isAdd ? "添加" : "更新"}服务器 ${fields.name || fields.host}`, "info", false)
+      addActivity(t(isAdd ? "activityServerAdded" : "activityServerUpdated", { name: fields.name || fields.host }), "info", false)
       toast("ok", t("savedServer"))
       render()
       if (newId) runProbe(newId)
@@ -525,7 +569,7 @@
     try {
       const saved = await saveServers(state.servers.filter((s) => s.id !== id))
       if (state.selectedId === id) state.selectedId = saved[0]?.id || ""
-      addActivity(`删除服务器 ${server?.name || id}`, "info", false)
+      addActivity(t("activityServerRemoved", { name: server?.name || id }), "info", false)
       toast("ok", t("serverRemoved"))
       render()
     } catch (e) {
@@ -541,12 +585,48 @@
       const saved = await saveServers([...state.servers, { name: h.alias, host: h.alias, user: "", port: "", identityFile: "", gatewayUrl: "", id: "" }])
       const added = saved[saved.length - 1]
       state.selectedId = added?.id || state.selectedId
-      addActivity(`从 ~/.ssh/config 添加 ${h.alias}`, "info", false)
+      addActivity(t("activityImported", { alias: h.alias }), "info", false)
       toast("ok", t("probeAdded", { name: h.alias }))
       render()
       if (added) runProbe(added.id)
     } catch (e) {
       toast("err", e.message)
+    }
+  }
+
+  async function loadGatewayKey() {
+    try {
+      const info = await api("api/gateway-key")
+      state.gatewayKey = info
+      if (state.gateway) state.gateway.hasKey = !!info.configured
+    } catch (e) {
+      state.gatewayKey = { configured: !!state.gateway?.hasKey, masked: "", cliError: e.message }
+    }
+    if (state.ready) render()
+  }
+
+  async function rotateGatewayKey() {
+    if (state.busy.key) return
+    state.busy.key = true
+    render()
+    try {
+      const res = await api("api/gateway-key/rotate", { method: "POST", body: {} })
+      state.gatewayKey = res
+      if (state.gateway) state.gateway.hasKey = !!res.configured
+      if (res.pageToken) {
+        const url = new URL(location.href)
+        url.searchParams.set("t", res.pageToken)
+        history.replaceState(null, "", url.href)
+      }
+      const text = res.created ? t("keyCreated") : t("keyRotated")
+      addActivity(text, "info", false)
+      toast("ok", text)
+    } catch (e) {
+      addActivity(e.message, "error", false)
+      toast("err", e.message)
+    } finally {
+      delete state.busy.key
+      render()
     }
   }
 
@@ -828,14 +908,24 @@
 
   function renderGateway() {
     const gw = state.gateway || {}
-    const parts = [gw.lan ? t("lanOn") : t("lanOff"), gw.hasKey ? t("keyReady") : t("keyMissing")]
-    return `<div class="gateway-line">${esc(t("gateway"))} <span class="mono">${esc(gw.localBase || "")}</span><span class="sep">·</span>${esc(parts.join(" · "))}</div>`
+    const key = state.gatewayKey || {}
+    const hasKey = !!gw.hasKey
+    const parts = [gw.lan ? t("lanOn") : t("lanOff")]
+    const armed = state.armed.key === "rotate-key"
+    const busy = !!state.busy.key
+    return `<div class="gateway-box">
+      <div class="gateway-line">${esc(t("gateway"))} <span class="mono">${esc(gw.localBase || "")}</span><span class="sep">·</span>${esc(parts.join(" · "))}</div>
+      <div class="gateway-key-line">
+        <span class="pill ${hasKey ? "ok" : "err"}" title="${esc(key.cliError || "")}">${esc(hasKey ? t("keyReady") : t("keyMissing"))}</span>
+        <button type="button" class="btn small ${armed ? "danger-armed" : ""}" data-action="rotate-key" ${busy ? "disabled" : ""}>${busy ? `<span class="spin"></span> ${esc(t("keyRotating"))}` : esc(armed ? t("keyConfirmRotate") : hasKey ? t("keyRotate") : t("keyCreate"))}</button>
+      </div>
+    </div>`
   }
 
   function render() {
     if (!state.ready) {
       root.innerHTML = state.error
-        ? `<div class="empty-main"><h2>${esc(t("loadFailed", { msg: state.error }))}</h2><button type="button" class="btn primary" data-action="reload">${esc(t("retry"))}</button></div>`
+        ? `<div class="empty-main"><h2>${esc(state.error)}</h2><button type="button" class="btn primary" data-action="reload">${esc(t("retry"))}</button></div>`
         : `<div class="empty-main"><span class="spin"></span> ${esc(t("loading"))}</div>`
       return
     }
@@ -908,6 +998,11 @@
       rescanAll()
       return
     }
+    if (action === "rotate-key") {
+      e.stopPropagation()
+      armAction("rotate-key", () => rotateGatewayKey())
+      return
+    }
     if (action === "save-server") {
       submitModal()
       return
@@ -949,6 +1044,7 @@
       }
       startPolling()
       render()
+      loadGatewayKey()
       const sel = state.servers.find((s) => s.id === state.selectedId)
       if (sel && !sel.probe) runProbe(sel.id)
     } catch (e) {

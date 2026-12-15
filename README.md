@@ -4,7 +4,7 @@
 
 ## English
 
-SSH Agents is a [Magpie](https://usemagpie.ai) page plugin with a host part: it discovers coding agents on your SSH servers and exposes them on Magpie's Agents page (and `magpie ls`), like Magpie's built-in WSL support.
+SSH Agents is a local/self-use [Magpie](https://usemagpie.ai) page plugin with a host service: it discovers coding agents on your SSH servers and exposes them on Magpie's Agents page (and `magpie ls`), like Magpie's built-in WSL support. Requires Magpie 0.1.5054 or newer for `POST /v1/magpie/agent-config`.
 
 For example, after adding a server named `gpu-box`:
 
@@ -16,166 +16,98 @@ Grok Build · SSH gpu-box        grok-ssh
 DeepSeek Harness · SSH gpu-box  dsh-ssh
 ```
 
-- **Discover and expose automatically.** Once a server is probed, each detected agent becomes a small generated Magpie agent plugin package (the equivalent of `magpie plugin add`, recorded in `plugins.json`). No binding or manual agent setup is needed.
-- **Read-only until you choose a model.** Discovery only reads the server's config summaries. Configuration is written to the server only after you pick a model for that agent in Magpie's Agents page (or run `magpie <agent-id> <model>`). It reuses Magpie's own `agent-config` generator, merge rules and backup/restore flow.
-- **Same icons and UI.** Each exposed agent uses the same icon as Magpie's built-in agent (SVG data URLs from Magpie's icons). The plugin page uses Magpie's page bridge, `--magpie-*` theme tokens and base styles, and follows the window's light/dark theme.
+- **Discover and expose automatically.** Once a server is probed, each detected agent becomes a generated Magpie agent plugin package under `~/.config/magpie/ssh-agents/agents/<id>/` and is registered in `~/.config/magpie/plugins.json`. The first server exposing a kind gets the short id (`codex-ssh`); later servers get `<kind>-ssh-<serverId8>`.
+- **Read-only discovery.** Probing only reads config summaries. The gateway key is not sent while probing; reachability is checked without credentials (any HTTP answer, including 401, counts as reachable). No key appears in a remote `curl` command line.
+- **Explicit gateway key, set up automatically.** The plugin does not copy Magpie's LAN master key. On startup, if no active key exists, it automatically creates (or rotates) a named gateway key `SSH Agents` with Magpie's own CLI, keeps it in `~/.config/magpie/ssh-agents/gateway-key.json` (mode 600) and starts syncing connected agents with it—no manual setup is needed. The plugin page shows only whether the key is usable and a **Rotate key** button (double-click to confirm); no key material or masked key text is shown. Rotation calls Magpie's own `gateway-key rotate`, updates the internal key file and rewrites connected remote configs with the new key without touching plugin options or restarting the plugin host. A fresh install gets a stable random `pageKey` plugin option written once for the page capability. Older installations with `gatewayKey` in plugin options are migrated automatically: the active key moves to `gateway-key.json`, `gatewayKey` is removed from `plugins.json`, and a random `pageKey` replaces it as the page capability (one plugin host restart). If the CLI is unavailable, set `gatewayKey` manually in Magpie Plugins → Installed → SSH Agents → Options (a manual non-empty `gatewayKey` takes precedence over the stored key).
+- **Safe permissions and restore.** Files that carry the key are written `0600` (existing files are tightened when they hold the key; other existing files keep their mode). Remote writes use a temporary file plus atomic `mv`. Disconnecting removes only values the plugin wrote, compares against a backup, and preserves settings/projects added while connected. A missing backup is reported and keeps the manifest instead of claiming success. `~/.claude.json` is never created or deleted by the plugin.
+- **Codex settings.** Generated `codex-ssh` rows expose Codex-native settings in Magpie's Settings box (approval policy, sandbox mode, reasoning effort/summary, verbosity, personality, reasoning visibility, update/shell/apps/environment toggles, service tier, review model, default subagent model/effort). Values live in the mirror and are folded into the remote `~/.codex/config.toml`. Core-only Magpie Codex controls (subagent routing override, opening Codex, client identity, long-conversation compaction) are not available to plugin agents.
+- **Same look and icons.** The page uses Magpie's own page bridge, `--magpie-*` tokens and base styles; exposed agents use Magpie's agent icons.
 
 ### How it works
 
 ```
 Magpie window
   ├─ Agents page: Claude Code · SSH <server> / Codex · SSH <server> / …
-  │      │ picking a model only updates the local mirror:
+  │      │ picking a model / settings updates the mirror:
   │      │ ~/.config/magpie/ssh-agents/agents/<id>/mirror.json
   │      ▼
-  └─ SSH Agents page → local service 127.0.0.1:3489 (token + Host/Origin/CSP checks)
-         │ checks every mirror every 1.5 s; syncs on connect / model change / disconnect
+  └─ SSH Agents page → local service 127.0.0.1:3489 (page capability + Host/Origin checks + CSP)
+         │ checks every mirror every 1.5 s; syncs on connect / model or setting change / disconnect
          ▼
-   SSH server (system OpenSSH, BatchMode, reuses ~/.ssh/config, keys and ProxyJump)
-     probe: POSIX sh script reads config summaries; curl tests the reachable Magpie gateway
-     write: calls local Magpie /v1/magpie/agent-config, merges, writes and backs up to
-            ~/.magpie-ssh-agents/
+   SSH server (system OpenSSH, BatchMode, `--` before host, reuses ~/.ssh/config, keys, ProxyJump)
+     probe: POSIX sh reads config summaries; unauthenticated curl checks gateway reachability
+     write: local Magpie /v1/magpie/agent-config + merge, atomic write, backups in ~/.magpie-ssh-agents/
 ```
-
-- Servers are probed at startup, stale probe results refresh every 5 minutes, and **Rescan** on the page runs discovery again.
-- Each (server, agent kind) gets its own generated agent plugin package at
-  `~/.config/magpie/ssh-agents/agents/<id>/{package.json, agent.js, mirror.json}` and is registered in `~/.config/magpie/plugins.json`.
-  - The first server exposing a kind gets the short id `claude-ssh`, `codex-ssh`, `opencode-ssh`, `grok-ssh`, `dsh-ssh`; additional servers get `<kind>-ssh-<serverId8>`.
-  - The display name is `<Agent name> · SSH <server name>` (matching WSL's "Codex · WSL Debian" style).
-  - `mirror.json`'s `model` shows the remote agent's current model while disconnected (read-only discovery; the server is not changed).
-- When you pick a model in Magpie's Agents page, Magpie calls the generated agent plugin's `connect()`, which writes `selectedModel` / `gatewayUrl` / `gatewayKey` to `mirror.json`. The service picks that up and syncs the model to the server:
-  - The remote config points at this computer's reachable LAN Magpie gateway (for example `http://192.168.1.10:3425`) using Magpie's LAN shared key (`lanKey` in `settings.json`).
-  - Before writing, the original files are backed up on the server under `~/.magpie-ssh-agents/`. The generated config comes from Magpie's own `POST /v1/magpie/agent-config` and is merged to keep your other settings.
-- Disconnecting / restoring default in Magpie (or `magpie <id> default`) restores the mirror to its disconnected shape, and the service restores the server's original files.
-- Removing a server (or a probe finding that an agent is gone) removes the generated package and its `plugins.json` entry.
-- Nothing needs to be installed on the server beyond a POSIX `sh`, `base64` (standard on Linux/macOS) and `curl`, plus reachable SSH.
 
 ### Install
 
-From the community package (once listed):
-
-```bash
-magpie plugin add @magpie-community/page-ssh-agents
-```
-
-Or from a local checkout of this repository:
+From this folder:
 
 ```bash
 magpie plugin add .
 ```
 
-After installing, **SSH Agents** (Chinese UI: 「SSH 远端 Agent」) appears under Plugins in the sidebar. Generated agent packages also appear as individual agent plugins in the Plugins list; that is how Magpie organizes agent plugins.
-
 ### Use
 
-1. In a terminal, confirm `ssh <host>` works without a password (accept the host key on first use).
-2. Open Magpie → **SSH Agents**:
-   - Import hosts from `~/.ssh/config` or add a server manually; it is probed automatically.
-   - The page shows system info, discovered agents, whether each is exposed in the Agents page / connected, and the synced model. It refreshes every 2 seconds.
-3. Open Magpie → **Agents** and find e.g. **Codex · SSH gpu-box**. Pick a model like for any other agent (CLI equivalent: `magpie codex-ssh <model>`).
-4. Within about 2 seconds the plugin syncs the model to that agent's config on the server; restart the remote agent to apply it.
-5. Disconnect in Magpie's Agents page (or `magpie <agent-id> default`) to restore the server's original configuration.
-
-Updating the remote agent CLI itself is left to you; this plugin does not update remote CLIs.
-
-### Gateway address and key
-
-- Uses `lanKey` from `~/.config/magpie/settings.json` (Magpie's LAN shared key).
-- During probing, `curl` on the server tests this computer's LAN IPv4 addresses (`http://<LAN IP>:3425`) in order and picks the first one returning 200. You can also set a gateway URL on the server entry to override this.
-- Magpie's LAN sharing (`lan`) must be enabled and the server's IP must be allowed in `allowIPs`.
+1. Confirm `ssh <host>` works without a password in a terminal.
+2. Open Magpie → **SSH Agents**; the plugin creates its named gateway key automatically on first start. Import hosts from `~/.ssh/config` or add a server manually. It probes automatically.
+4. Open Magpie → **Agents**, pick a model for e.g. **Codex · SSH gpu-box**. For Codex, open its settings box to change the additional Codex options.
+5. Within about 2 seconds the service syncs the model/settings to the server; restart the remote agent to apply.
+6. Disconnect in Magpie's Agents page (or `magpie <agent-id> default`) to remove only the plugin's changes.
 
 ### Options
-
-Set in Plugins → Installed → SSH Agents → Options:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `port` | `3489` | Local loopback port for the page service |
-| `gatewayKey` | `lanKey` from settings | Overrides the gateway key used when syncing |
-| `gatewayUrl` | auto-detected | Overrides the gateway URL written to remote configs (e.g. `http://192.168.1.10:3425`) |
+| `gatewayKey` | `""` (optional fallback) | Manual gateway key override; otherwise the plugin manages the named key automatically |
+| `gatewayUrl` | auto-detected | Optional gateway URL override (e.g. `http://192.168.1.10:3425`) |
 
 ### What it reads and writes
 
-- **Reads (local):** `~/.config/magpie/settings.json` (`lanKey`), `~/.config/magpie/gateway.json` (gateway port), `~/.config/magpie/plugins.json` (to register generated agent packages), and `~/.ssh/config` when you click import. It calls local Magpie endpoints `GET /v1/models` and `POST /v1/magpie/agent-config`.
-- **Writes (local):** `~/.config/magpie/ssh-agents/` (`servers.json` mode 600, `cache.json`, `exposed.json`, `token`, and `agents/<id>/`), and adds/removes its generated agent package entries in `~/.config/magpie/plugins.json`.
-- **Reads (over SSH):** agent config files and summaries on servers you added (`~/.claude*`, `~/.codex`, `~/.config/opencode`, `~/.grok`, `~/.dsh`, and its own `~/.magpie-ssh-agents/state.json`).
-- **Writes (over SSH):** agent config files only when you connect/change model/disconnect in Magpie, with backups under `~/.magpie-ssh-agents/`.
-- **Network:** connects only to your added SSH servers and to this computer's local Magpie gateway. No external services, no telemetry.
+- **Reads (local):** `gateway.json` (gateway port), `plugins.json` (register generated agent packages and find the plugin entry for key rotation), `settings.json` (`lan`/`allowIPs` status), `~/.ssh/config` on import; calls local Magpie `GET /v1/models` and `POST /v1/magpie/agent-config`.
+- **Writes (local):** `~/.config/magpie/ssh-agents/` (`servers.json` mode 600, `gateway-key.json` mode 600, `cache.json`, `exposed.json`, `token`, `agents/<id>/`), its generated entries in `plugins.json` (mode 600, never overwriting an unreadable file), and a one-time `pageKey` option for fresh installs.
+- **Reads (over SSH):** agent config summaries and files on servers you added.
+- **Writes (over SSH):** agent config files only on connect/setting change/disconnect, with backups under `~/.magpie-ssh-agents/`.
+- **Network:** only added SSH servers and this computer's local Magpie gateway; no telemetry.
 
 ### Local data and remote files
 
+- `~/.config/magpie/ssh-agents/gateway-key.json`: active managed gateway key (mode 600)
 - `~/.config/magpie/ssh-agents/servers.json`: server list (mode 600)
 - `~/.config/magpie/ssh-agents/cache.json`: last probe results
 - `~/.config/magpie/ssh-agents/exposed.json`: exposed agent instances and sync state
-- `~/.config/magpie/ssh-agents/agents/<id>/`: generated agent plugin package and mirror file
-- On the server: `~/.magpie-ssh-agents/state.json` and `~/.magpie-ssh-agents/backups/<agent>-…/`
-
-### Limitations
-
-- **One agent per Magpie plugin package**, so each (server, agent) generates a small agent plugin package; these appear in the Plugins list.
-- **DSH (DeepSeek Harness):** if `~/.dsh` already exists on the server, the plugin refuses to merge YAML profiles; the row reports a sync error and leaves the server config untouched. Without `~/.dsh` it writes a complete new config.
-- **OpenCode:** if both `opencode.json` and `opencode.jsonc` exist, both are updated with the magpie provider and model; JSONC comments are normalized to plain JSON (the original file is backed up and restored verbatim on disconnect).
-- **Reasoning effort:** generated agent rows only control the model (Magpie's agent-plugin effort field is not written to the mirror); set other fields in the remote agent's own settings.
-- **SSH auth:** `BatchMode=yes`; no interactive password or host-key prompts. Default `StrictHostKeyChecking=accept-new`.
-- **Gateway connectivity:** the server must reach this computer's Magpie gateway directly over the LAN; no SSH reverse tunnel is created.
-- Agents appear in Magpie's Agents page when Magpie reloads its agent list (open/refresh the Agents page); `magpie ls` always reads the latest list.
+- `~/.config/magpie/ssh-agents/agents/<id>/`: generated agent package and mirror file
+- On the server: `~/.magpie-ssh-agents/state.json` (mode 600) and `~/.magpie-ssh-agents/backups/<agent>-…/`
 
 ### Security notes
 
-- The host service listens on `127.0.0.1` only; every API/UI route requires the per-install token embedded in the page, and rejects cross-origin requests and unexpected `Host` headers. The served page sets a nonce-based CSP.
-- The service only runs SSH commands against servers you add, and only writes remote files after you connect an agent in Magpie.
-- Generated agent packages live in Magpie's config folder and call only this service's mirror file; they contain the local Magpie gateway key in `mirror.json` (mode 600) after you connect.
+- The host service listens on `127.0.0.1` only; rejects non-loopback `Host`/`Origin` (the sandboxed page's opaque `null` origin is accepted only with the API token) and requires the API token for every `/api/` route.
+- The UI HTML (which embeds the API token) is served only to a page capability derived from `gatewayKey`; an unauthenticated `GET /` gets 401. CSP has no `uiOrigin` widening and sets `frame-ancestors` to Magpie/loopback origins.
+- Generated `agent.js` packages are created dynamically for local convenience; this design is not used for the official community plugin listing.
 
-### Uninstall
+### Limitations
 
-Disconnect exposed agents in Magpie's Agents page first (or `magpie <id> default`). Then:
+- One agent per generated Magpie package, so each (server, agent) creates one small package.
+- DSH refuses to merge an existing `~/.dsh`; OpenCode normalizes JSONC to JSON; reasoning effort for non-Codex agents is left to the agent's own settings.
+- SSH uses `BatchMode=yes`; the server must reach this computer's Magpie gateway over the LAN.
+- The page capability key (`pageKey`, or an existing `gatewayKey` option) is set up automatically; gateway key creation and rotation happen internally without restarting the plugin host.
 
-```bash
-magpie plugin off @magpie-community/page-ssh-agents
-magpie plugin rm @magpie-community/page-ssh-agents
-```
+### Tests
 
-(If installed from a local folder, pass that folder path / the plugin name shown by `magpie plugin list` instead.)
-
-Generated packages and their `plugins.json` entries are cleaned up when their server is removed; you can also delete `~/.config/magpie/ssh-agents/` manually. `~/.magpie-ssh-agents/` on servers is not removed automatically.
-
-### Development and tests
-
-No dependencies to install; the code runs in Magpie's Bun host, and the UI is plain HTML/CSS/JS.
+No dependencies; tests use temporary directories and fake remotes/gateways.
 
 ```bash
 bun test
-```
-
-The integration tests run the same remote sh scripts locally through `sh` with a temporary `HOME` and a fake Magpie gateway, covering TOML/JSONC merging, config summary parsing, `~/.ssh/config` import, server validation, gateway helpers, probe output parsing, expose package generation and `plugins.json` registration, plus probe/connect/backup/restore/expose/disconnect flows for all five agents.
-
-### Files
-
-```
-index.mjs             plugin entry (Bun host part, starts local service)
-lib/service.mjs       local HTTP service + JSON API + static page (token/Host/Origin/CSP checks)
-lib/expose.mjs        generated agent packages, mirror parsing, plugins.json registration
-lib/actions.mjs       probe / connect / restore flows
-lib/agents.mjs        agent definitions, summaries, config merge rules
-lib/gateway.mjs       local Magpie settings / gateway / model list / agent-config API
-lib/remote.mjs        SSH transport and remote sh scripts (probe/read/write/backup/restore)
-lib/toml.mjs          line-level TOML editor (keeps comments and unrelated tables)
-lib/jsonc.mjs         JSONC parser
-lib/sshconfig.mjs     ~/.ssh/config host import
-lib/store.mjs         server list and probe cache
-assets/icons/         agent icons matching Magpie's built-ins (for generated agent modules)
-page/                 Magpie page bridge entry (reads port then redirects to local service)
-ui/                   plugin page (HTML/CSS/JS; bridge.js is Magpie's page bridge + base styles)
-test/                 bun test suites
 ```
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices.
 
 ## 中文说明
 
-SSH Agents 是一个带 host 本地服务的 Magpie 页面插件：自动发现 SSH 服务器上的 coding agent，并把它们作为独立 agent 自动显示在 Magpie 的 Agents 页面（以及 `magpie ls` / CLI 中），效果类似 Magpie 对 WSL 的内建支持。
+SSH Agents 是一个本地自用的 Magpie 页面插件（带 host 本地服务）：自动发现 SSH 服务器上的 coding agent，并把它们作为独立 agent 显示在 Magpie 的 Agents 页面（以及 `magpie ls` 中），效果类似 WSL。需要 Magpie 0.1.5054 或更新版本（`POST /v1/magpie/agent-config` 最早版本）。
 
-例如添加一台名为 `gpu-box` 的服务器后：
+例如添加 `gpu-box` 后：
 
 ```
 Claude Code · SSH gpu-box       claude-ssh
@@ -185,156 +117,64 @@ Grok Build · SSH gpu-box        grok-ssh
 DeepSeek Harness · SSH gpu-box  dsh-ssh
 ```
 
-- **主动发现、自动显示**：服务器探测完成后，每个发现的 agent 自动生成一个 Magpie agent 插件包（`magpie plugin add` 的等价物写到 `plugins.json`），不需要任何绑定或手动配置。
-- **不选择不修改**：发现阶段只读取服务器配置；只有在 Magpie 的 Agents 页面（或 `magpie <agent-id> <model>`）为它选择模型后，插件才会通过 SSH 把配置写入服务器（复用 Magpie 自己的 `agent-config` 生成器、合并逻辑和备份恢复）。
-- **图标与界面一致**：每个 agent 使用与 Magpie 内建 agent 相同的图标（SVG data URL）；页面使用 Magpie 自己的页面桥接、`--magpie-*` 主题变量与基础样式，深浅色跟随窗口。
-
-### 工作原理
-
-```
-本机 Magpie 窗口
-  ├─ Agents 页面：Claude Code · SSH <服务器> / Codex · SSH <服务器> / …
-  │      │ 选择模型时 Magpie 只改本机镜像：~/.config/magpie/ssh-agents/agents/<id>/mirror.json
-  │      ▼
-  └─ SSH Agents 页面 → 本地服务 127.0.0.1:3489（token + Host/Origin/CSP 校验）
-         │ 每 1.5 秒检查所有镜像；发现/切换模型或断开时同步
-         ▼
-   SSH 服务器（系统 OpenSSH，BatchMode，复用 ~/.ssh/config、密钥、ProxyJump）
-     探测：sh 脚本读取配置摘要，curl 验证服务器可达的本机 Magpie 网关
-     写入：调用本机 Magpie /v1/magpie/agent-config 生成配置，合并后写入并备份到
-           ~/.magpie-ssh-agents/
-```
-
-- 启动时自动探测所有已添加的服务器，之后每 5 分钟刷新一次过期的探测结果；也可以点页面上的「重新发现」。
-- 每个 (服务器, agent 类型) 生成一个独立的 agent 插件包：
-  `~/.config/magpie/ssh-agents/agents/<id>/{package.json, agent.js, mirror.json}`，并自动登记到 `~/.config/magpie/plugins.json`。
-  - 第一台探测到某 agent 的服务器使用简短 id：`claude-ssh`、`codex-ssh`、`opencode-ssh`、`grok-ssh`、`dsh-ssh`；更多服务器上的同类型 agent 使用 `<kind>-ssh-<服务器id>`。
-  - 显示名称是 `<Agent 名> · SSH <服务器名>`（对应 WSL 的 "Codex · WSL Debian" 风格）。
-  - `mirror.json` 的 `model` 在没有连接 Magpie 时会显示远端当前的模型（只读发现，不改远端）。
-- 在 Magpie Agents 页面选择模型后，Magpie 会调用插件 agent 的 `connect()`，把 `selectedModel` / `gatewayUrl` / `gatewayKey` 写进 `mirror.json`；插件服务检测到后，把模型同步到对应服务器：
-  - 远端使用本机 `settings.json` 的 `lanKey`（Magpie 的局域网共享密钥）和服务器可达的局域网网关地址（如 `http://192.168.1.10:3425`）；
-  - 写入前自动保存原文件备份到服务器 `~/.magpie-ssh-agents/`，配置由 Magpie 自己的 `POST /v1/magpie/agent-config` 生成并合并（保留用户其他配置）。
-- 在 Magpie 里断开 / 恢复默认（或 `magpie <id> default`），镜像恢复为未连接形状，插件自动把服务器配置还原为插件首次改动前的原文件。
-- 删除服务器（或探测发现某 agent 已不存在）时，插件会自动移除对应的生成包和 `plugins.json` 登记。
-- 服务器上不需要安装任何东西：只需要 `sh`、`base64`（常见 Linux/macOS 自带）、`curl` 和可达的 SSH。
+- **自动发现、动态创建 agent 包**：每台服务器上探测到的 agent 会在 `~/.config/magpie/ssh-agents/agents/<id>/` 生成本地 agent 插件包，并登记到 `~/.config/magpie/plugins.json`。第一台服务器使用短 id（`codex-ssh`），更多服务器使用 `<kind>-ssh-<服务器id>`。
+- **探测只读，不发送密钥**：探测只读取配置摘要；网关连通性用不带密钥的 `curl` 测试（401 等任何 HTTP 响应都表示可达），远端命令行中不会出现网关密钥。
+- **显式且可撤销的网关密钥，自动配置**：不再复制 Magpie 的 `lanKey` 主密钥。插件启动时如果没有可用密钥，会自动通过 Magpie 自带 CLI 创建（或轮换）名为 `SSH Agents` 的具名网关密钥，保存在 `~/.config/magpie/ssh-agents/gateway-key.json`（mode 600）并同步已连接的 agent——用户无需手动操作。页面只显示密钥是否可用和**轮换密钥**按钮（再次点击确认），不显示任何密钥内容或脱敏文本；轮换调用 `gateway-key rotate`，更新内部密钥文件并自动重写已连接的远端配置，不修改插件选项、不重启插件宿主。新装时只写入一次稳定的随机 `pageKey` 插件选项用于页面能力令牌。已有 `gatewayKey` 选项的旧安装会自动迁移：当前有效密钥转到 `gateway-key.json`，从 `plugins.json` 中删除旧 `gatewayKey`，并用随机 `pageKey` 作为页面能力（会重启一次插件宿主）。如果 CLI 不可用，可在 Magpie 插件 Options 中手动填写 `gatewayKey`（手动填写会优先于内部保存的密钥）。
+- **权限与恢复更安全**：含密钥的文件写为 `0600`（已有文件在写入含密钥内容时收紧；其他已有文件保留原权限）。远端写入使用临时文件 + 原子 `mv`。断开连接时只撤销插件写入的值，并与备份三方比较，保留连接期间用户添加的项目/设置；缺少备份会报错并保留恢复记录，不再假装成功。插件不会创建或删除 `~/.claude.json`。
+- **Codex 设置**：生成的 `codex-ssh` 行会在 Magpie 的设置区显示 Codex 原生选项（审批策略、沙盒模式、推理强度/摘要、回复详细程度、人格风格、推理显示、更新/登录 shell/Apps/环境上下文开关、服务层级、审查模型、子代理默认模型/推理强度等）。这些值保存在镜像中，并同步到远端 `~/.codex/config.toml`。Magpie 核心自身的 Codex 控制（子代理路由覆盖、打开 Codex 方式、客户端身份、长对话压缩）无法提供给插件 agent。
+- **界面与图标一致**：页面使用 Magpie 页面桥接、`--magpie-*` 主题变量与基础样式，agent 图标与 Magpie 内建一致。
 
 ### 安装
 
-从社区插件库安装（上架后）：
-
-```bash
-magpie plugin add @magpie-community/page-ssh-agents
-```
-
-或从本仓库本地安装：
+在本目录执行：
 
 ```bash
 magpie plugin add .
 ```
 
-安装后在侧边栏 Plugins 组出现 **SSH Agents**（中文界面「SSH 远端 Agent」）。生成的 agent 包会作为独立插件出现在 Plugins 列表中（Agent 插件），这是 Magpie 对 agent 插件的组织方式。
-
 ### 使用
 
-1. 先在终端确认 `ssh <主机>` 能免密登录（首次需确认主机指纹）。
-2. 打开 Magpie → **SSH Agents**：
-   - 从 `~/.ssh/config` 导入或手动添加服务器；添加后自动探测。
-   - 页面显示服务器系统信息、发现的 Agent 列表、是否已显示在 Agents 页面 / 是否已连接、当前同步的模型；状态每 2 秒自动刷新。
-3. 打开 Magpie → **Agents** 页面，找到例如 **Codex · SSH gpu-box**，像 Magpie 自己的 agent 一样给它选择模型（命令行等价：`magpie codex-ssh <model>`）。
-4. 约 2 秒内插件把模型同步到服务器上的对应 agent 配置；重启远端 agent 后生效。
-5. 在 Magpie Agents 页面断开（或 `magpie <agent-id> default`）即可恢复服务器上的原配置。
-
-远端 Agent CLI 本身的升级更新由用户自行维护（本插件不提供远程更新功能）。
-
-### 网关地址与密钥
-
-- 默认使用 `~/.config/magpie/settings.json` 里的 `lanKey`（Magpie 的局域网共享密钥）。
-- 探测时在服务器上用 `curl` 依次测试本机的局域网 IPv4 地址（`http://<LAN IP>:3425`），选第一个返回 200 的地址；也可在服务器设置中手动填写「网关地址」覆盖。
-- 请确认 Magpie 已开启局域网共享（`lan`）且服务器 IP 在 `allowIPs` 中。
+1. 先在终端确认 `ssh <主机>` 能免密登录。
+2. 打开 Magpie → **SSH Agents**；插件首次启动会自动创建具名网关密钥。从 `~/.ssh/config` 导入或手动添加服务器，自动探测。
+4. 打开 Magpie → **Agents**，为例如 **Codex · SSH gpu-box** 选择模型；Codex 还可以在设置区修改额外的 Codex 选项。
+5. 约 2 秒内同步到服务器对应配置；重启远端 agent 后生效。
+6. 在 Agents 页面断开（或 `magpie <agent-id> default`）只会移除插件写入的配置。
 
 ### 插件选项
 
-在 Plugins → Installed → SSH Agents → Options 中设置：
-
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
-| `port` | `3489` | 页面服务监听的本地回环端口 |
-| `gatewayKey` | 设置里的 `lanKey` | 覆盖同步时使用的 Magpie 网关密钥 |
+| `port` | `3489` | 本地回环服务端口 |
+| `gatewayKey` | `""`（可选覆盖） | 手动网关密钥；留空由插件自动管理具名密钥 |
 | `gatewayUrl` | 自动探测 | 覆盖默认写入的网关地址（如 `http://192.168.1.10:3425`） |
 
 ### 读取与写入范围
 
-- **读取（本机）**：`~/.config/magpie/settings.json`（`lanKey`）、`~/.config/magpie/gateway.json`（网关端口）、`~/.config/magpie/plugins.json`（登记生成的 agent 包）；点击导入时读取 `~/.ssh/config`。调用本机 Magpie 的 `GET /v1/models` 与 `POST /v1/magpie/agent-config`。
-- **写入（本机）**：`~/.config/magpie/ssh-agents/`（`servers.json` mode 600、`cache.json`、`exposed.json`、`token` 及 `agents/<id>/`），并在 `~/.config/magpie/plugins.json` 中增删自己生成的 agent 包条目。
-- **读取（经 SSH）**：已添加服务器上的 agent 配置与摘要（`~/.claude*`、`~/.codex`、`~/.config/opencode`、`~/.grok`、`~/.dsh` 以及自己的 `~/.magpie-ssh-agents/state.json`）。
-- **写入（经 SSH）**：仅在你于 Magpie 中连接 / 切换模型 / 断开时写入 agent 配置文件，并在 `~/.magpie-ssh-agents/` 留有备份。
-- **网络**：只连接你添加的 SSH 服务器和本机 Magpie 网关；不访问外部服务，无遥测。
-
-### 本机数据与远端文件
-
-- `~/.config/magpie/ssh-agents/servers.json`：服务器列表（mode 600）
-- `~/.config/magpie/ssh-agents/cache.json`：最近一次探测结果
-- `~/.config/magpie/ssh-agents/exposed.json`：已暴露的 agent 实例及同步状态
-- `~/.config/magpie/ssh-agents/agents/<id>/`：生成的 agent 插件包与镜像文件
-- 服务器上：`~/.magpie-ssh-agents/state.json` 与 `~/.magpie-ssh-agents/backups/<agent>-…/`
-
-### 限制
-
-- **一个 Magpie 插件包只能声明一个 agent**，所以每种 (服务器, agent) 会生成一个独立的小 agent 插件包；它们会出现在 Plugins 列表里。
-- **DSH（DeepSeek Harness）**：服务器上已有 `~/.dsh` 时不会自动合并 YAML profile，该行会显示同步错误并保持服务器原配置；没有 `~/.dsh` 时会写入完整的新配置。
-- **OpenCode**：若同时存在 `opencode.json` 与 `opencode.jsonc`，两者都会被写入 magpie provider 与模型；写入会把 JSONC 注释规范化为纯 JSON（原文件已备份，断开时原样还原）。
-- **推理强度**：生成的 agent 插件行只控制模型（Magpie agent 插件的 effort 字段不会写入镜像）；其他字段请直接在远端 agent 自身设置。
-- **SSH 认证**：`BatchMode=yes`，不会交互式询问密码或主机指纹；默认 `StrictHostKeyChecking=accept-new`。
-- **网关连通性**：服务器需能直接访问本机 Magpie 网关（局域网可达）；不建立 SSH 反向隧道。
-- 在 Magpie 的 Agents 页面显示需要 Magpie 重新读取 Agents 列表（打开/刷新 Agents 页面即可）；`magpie ls` 每次读取最新列表。
+- **读取（本机）**：`gateway.json`（网关端口）、`plugins.json`（登记生成的 agent 包及轮换密钥时定位插件条目）、`settings.json`（局域网状态）、点击导入时读取 `~/.ssh/config`；调用本机 `GET /v1/models` 与 `POST /v1/magpie/agent-config`。
+- **写入（本机）**：`~/.config/magpie/ssh-agents/`（`servers.json` mode 600、`gateway-key.json` mode 600、`cache.json`、`exposed.json`、`token`、`agents/<id>/`），`plugins.json` 中自己生成的条目（mode 600，无法解析时不覆盖），以及新装时一次性写入的稳定 `pageKey` 选项；轮换密钥不再改写插件选项。
+- **读取（经 SSH）**：已添加服务器上的 agent 配置摘要与文件。
+- **写入（经 SSH）**：仅在连接 / 修改设置 / 断开时写 agent 配置文件，备份在 `~/.magpie-ssh-agents/`。
+- **网络**：只连接添加的 SSH 服务器和本机 Magpie 网关；无遥测。
 
 ### 安全说明
 
-- host 服务只监听 `127.0.0.1`；所有 API/页面路由都要求页面内嵌的按安装生成的 token，并拒绝跨源请求和异常的 `Host` 头。页面响应带 nonce CSP。
-- 服务只对你添加的服务器执行 SSH 命令，并且只在你于 Magpie 中连接 agent 后才写入远端文件。
-- 生成的 agent 包位于 Magpie 配置目录中，只读取本服务的镜像文件；连接后 `mirror.json`（mode 600）中会保存本机 Magpie 网关密钥。
+- host 服务只监听 `127.0.0.1`；拒绝非回环的 `Host`/`Origin`（沙箱页面的不透明 `null` 来源只有带 API token 时才接受），所有 `/api/` 路由都要求 API token。
+- 包含 API token 的 UI HTML 只对由 `pageKey` / `gatewayKey` 派生的页面能力令牌开放；未认证的 `GET /` 返回 401。CSP 显式允许本机 loopback 来源并带 `frame-ancestors` 限制。
+- 生成的 `agent.js` 包是为本地自用动态创建的，不用于官方社区插件库上架。
 
-### 卸载
+### 限制
 
-卸载前先在 Magpie Agents 页面断开由本插件暴露的 agent（或直接 `magpie <id> default`）。然后：
+- 一个 Magpie 插件包只能声明一个 agent，所以每个 (服务器, agent) 生成一个独立包。
+- DSH 拒绝合并已有 `~/.dsh`；OpenCode 会把 JSONC 规范化成 JSON；非 Codex agent 的推理强度留给远端 agent 自身设置。
+- SSH 使用 `BatchMode=yes`；服务器需能直接访问本机 Magpie 网关。
+- 页面能力密钥（`pageKey` 或已有的 `gatewayKey` 选项）会自动配置；网关密钥的创建和轮换在内部完成，不重启插件宿主。
 
-```bash
-magpie plugin off @magpie-community/page-ssh-agents
-magpie plugin rm @magpie-community/page-ssh-agents
-```
+### 测试
 
-（如果是从本地目录安装的，请改用 `magpie plugin list` 中显示的插件名或目录路径。）
-
-生成包与 `plugins.json` 中的登记会在删除服务器时自动清理；也可以手动删除 `~/.config/magpie/ssh-agents/`。服务器上的 `~/.magpie-ssh-agents/` 不会自动删除。
-
-### 开发与测试
-
-不需要安装依赖；代码运行在 Magpie 的 Bun 宿主中，页面是原生 HTML/CSS/JS。
+不需要安装依赖；测试使用临时目录和模拟的远端/网关。
 
 ```bash
 bun test
-```
-
-测试覆盖：TOML/JSONC 合并、配置摘要解析、`~/.ssh/config` 解析、服务器校验、网关地址、探测输出解析、expose 生成与登记（id 规则、agent.js/package.json/图标 data URL、镜像种子、plugins.json 清理），以及五种 agent 的探测、连接、备份、恢复、自动暴露与断开的完整流程。
-
-### 文件结构
-
-```
-index.mjs             插件入口（Bun 宿主 host 部分，启动本地服务）
-lib/service.mjs       本地 HTTP 服务 + JSON API + 静态页面（token/Host/Origin/CSP 校验）
-lib/expose.mjs        agent 插件包生成、镜像解析与 plugins.json 自动登记
-lib/actions.mjs       探测、连接、恢复的高层流程
-lib/agents.mjs        agent 定义、摘要解析、各 agent 配置合并
-lib/gateway.mjs       本机 Magpie 设置/网关/模型列表/agent-config API
-lib/remote.mjs        SSH 传输与远端 sh 脚本（探测/读写/备份/恢复）
-lib/toml.mjs          行级 TOML 编辑器（保留注释与无关表）
-lib/jsonc.mjs         JSONC 解析
-lib/sshconfig.mjs     ~/.ssh/config 主机导入
-lib/store.mjs         服务器列表与探测缓存
-assets/icons/         与 Magpie 内建一致的 agent 图标（用于生成 agent 模块）
-page/                 Magpie 页面桥接入口（读取端口后跳转到本地服务）
-ui/                   插件页面（HTML/CSS/JS；bridge.js 为 Magpie 页面桥接与基础样式）
-test/                 bun test 测试
 ```
 
 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

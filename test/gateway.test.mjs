@@ -68,7 +68,7 @@ describe("magpie config and gateway helpers", () => {
           expect(readDesktopSettings()).toEqual({ lanKey: "lan-key", lan: true, allowIPs: ["10.0.0.5"] })
           expect(localGatewayPort()).toBe(4567)
           expect(localGatewayBase()).toBe("http://127.0.0.1:4567")
-          expect(gatewayKey({}, readDesktopSettings())).toEqual({ key: "lan-key", source: "lanKey" })
+          expect(gatewayKey({}, readDesktopSettings())).toEqual({ key: "", source: "none" })
           expect(gatewayKey({ gatewayKey: "opt-key" }, readDesktopSettings())).toEqual({ key: "opt-key", source: "options" })
           expect(gatewayKey({}, {})).toEqual({ key: "", source: "none" })
         }

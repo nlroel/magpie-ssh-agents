@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createService } from "../lib/service.mjs"
+import { createService, pageAuthToken } from "../lib/service.mjs"
 import { localTransport } from "../lib/remote.mjs"
 import { getTopLevelValue, tableEntries } from "../lib/toml.mjs"
 
@@ -294,15 +294,13 @@ describe("service and SSH agent management", () => {
     const evil = await fetch(`${baseUrl}/api/bootstrap`, { headers: { ...AUTH(), origin: "https://evil.example" } })
     expect(evil.status).toBe(403)
 
-    const page = await fetch(`${baseUrl}/?theme=dark&lang=zh-CN&uiOrigin=${encodeURIComponent(baseUrl)}`)
+    expect((await fetch(`${baseUrl}/`)).status).toBe(401)
+    const page = await fetch(`${baseUrl}/?t=${pageAuthToken("sk-test")}&theme=dark&lang=zh-CN`)
     expect(page.status).toBe(200)
     const html = await page.text()
     expect(html).toContain("window.__SSH_AGENTS__")
     expect(html).toContain(service.token)
     expect(page.headers.get("content-security-policy")).toContain("nonce-")
-
-    const badOrigin = await fetch(`${baseUrl}/?uiOrigin=${encodeURIComponent("https://x.example/path")}`)
-    expect(badOrigin.status).toBe(400)
 
     const js = await fetch(`${baseUrl}/app.js`)
     expect(js.status).toBe(200)
@@ -406,7 +404,44 @@ describe("service and SSH agent management", () => {
     expect(codexAfter.connection.model).toBe("old/codex-model")
   }, 120000)
 
-  test("claude connect merges env and onboarding, then restores", async () => {
+  test("disconnect keeps user edits made while connected and reports a missing backup", async () => {
+    const res = await api("/api/connect", { serverId, agent: "codex", model: "prov/model-one", effort: "high" })
+    expect(res.status).toBe(200)
+    const connected = readHome(".codex/config.toml")
+    writeHome(".codex/config.toml", `${connected}\n[projects."/home/alice/added-later"]\ntrust_level = "trusted"\n`)
+
+    const off = await api("/api/disconnect", { serverId, agent: "codex" })
+    expect(off.status).toBe(200)
+    const restored = readHome(".codex/config.toml")
+    expect(restored).toContain('[projects."/home/alice/added-later"]')
+    expect(restored).toContain('[projects."/home/alice/code"]')
+    expect(getTopLevelValue(restored, "model")).toBe("old/codex-model")
+    expect(getTopLevelValue(restored, "model_provider")).toBe("openai")
+    expect(tableEntries(restored, "model_providers.magpie")).toEqual({ name: "old", base_url: "http://old/v1" })
+    expect(existsHome(".codex/magpie-models.json")).toBe(false)
+
+    // Connect again, remove the backup, and disconnect: it must fail and keep the manifest.
+    expect((await api("/api/connect", { serverId, agent: "codex", model: "prov/model-one" })).status).toBe(200)
+    const manifest = JSON.parse(readHome(".magpie-ssh-agents/state.json"))
+    const rec = manifest.agents.codex.files.find((f) => f.path === ".codex/config.toml")
+    expect(rec.backup).toBeTruthy()
+    fs.rmSync(path.join(homeDir, rec.backup))
+    const failed = await api("/api/disconnect", { serverId, agent: "codex" })
+    expect(failed.status).toBe(400)
+    expect(failed.data.error).toContain("备份")
+    const manifestAfter = JSON.parse(readHome(".magpie-ssh-agents/state.json"))
+    expect(manifestAfter.agents.codex).toBeTruthy()
+
+    // put the backup back and disconnect succeeds
+    writeHome(rec.backup, ORIGINAL_CODEX)
+    const retried = await api("/api/disconnect", { serverId, agent: "codex" })
+    expect(retried.status).toBe(200)
+    expect(getTopLevelValue(readHome(".codex/config.toml"), "model")).toBe("old/codex-model")
+    // restore the fixture for the tests after this one
+    writeHome(".codex/config.toml", ORIGINAL_CODEX)
+  }, 120000)
+
+  test("claude connect merges env, leaves ~/.claude.json untouched, then restores", async () => {
     const res = await api("/api/connect", { serverId, agent: "claude", model: "prov/model-one" })
     expect(res.status).toBe(200)
     const settings = JSON.parse(readHome(".claude/settings.json"))
@@ -415,8 +450,11 @@ describe("service and SSH agent management", () => {
     expect(settings.env.ANTHROPIC_BASE_URL).toBe(mockUrl)
     expect(settings.env.ANTHROPIC_AUTH_TOKEN).toBe("sk-test")
     expect(settings.model).toBe("prov/model-one[1m]")
-    const onboarding = JSON.parse(readHome(".claude.json"))
-    expect(onboarding).toEqual({ theme: "dark", hasCompletedOnboarding: true })
+    // Magpie's generated .claude.json onboarding file is deliberately not written.
+    expect(readHome(".claude.json")).toBe(ORIGINAL_CLAUDE_JSON)
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(homeDir, ".claude/settings.json")).mode & 0o777).toBe(0o600)
+    }
     const claude = res.data.probe.agents.find((a) => a.id === "claude")
     expect(claude.linked).toBe(true)
     expect(claude.managedByPlugin).toBe(true)
@@ -536,6 +574,13 @@ describe("service and SSH agent management", () => {
     expect(readHome(".codex/config.toml")).toBe(ORIGINAL_CODEX)
 
     // Magpie connects codex-ssh to a model: connect() keys + model written into the mirror
+    const settings = {
+      approval_policy: "never",
+      sandbox_mode: "read-only",
+      model_reasoning_effort: "high",
+      hide_agent_reasoning: true,
+      default_subagent_model: "prov/sub",
+    }
     fs.writeFileSync(
       mirror,
       JSON.stringify(
@@ -545,6 +590,7 @@ describe("service and SSH agent management", () => {
           gatewayV1: "http://127.0.0.1:3425/v1",
           gatewayKey: "magpie-codex-ssh",
           model: "prov/model-one",
+          settings,
         },
         null,
         2
@@ -559,13 +605,35 @@ describe("service and SSH agent management", () => {
     expect(getTopLevelValue(text, "model_provider")).toBe("magpie")
     expect(tableEntries(text, "model_providers.magpie").base_url).toBe(`${mockUrl}/v1`)
     expect(tableEntries(text, "model_providers.magpie").experimental_bearer_token).toBe("sk-test")
+    expect(getTopLevelValue(text, "approval_policy")).toBe("never")
+    expect(getTopLevelValue(text, "sandbox_mode")).toBe("read-only")
+    expect(getTopLevelValue(text, "model_reasoning_effort")).toBe("high")
+    expect(getTopLevelValue(text, "hide_agent_reasoning")).toBe("true")
+    expect(tableEntries(text, "agents")).toEqual({ default_subagent_model: "prov/sub" })
     expect(text).toContain('[projects."/home/alice/code"]')
     expect(readHome(".magpie-ssh-agents/state.json")).toContain("prov/model-one")
 
     // switching the model in Magpie rewrites the mirror; the tick updates the remote
-    fs.writeFileSync(mirror, JSON.stringify({ selectedModel: "prov/model-two", gatewayKey: "magpie-codex-ssh", model: "prov/model-two" }))
+    fs.writeFileSync(
+      mirror,
+      JSON.stringify({ selectedModel: "prov/model-two", gatewayKey: "magpie-codex-ssh", model: "prov/model-two", settings })
+    )
     await service.exposeTick({ force: true })
     expect(getTopLevelValue(readHome(".codex/config.toml"), "model")).toBe("prov/model-two")
+
+    // changing a setting in the mirror also syncs to the remote config
+    fs.writeFileSync(
+      mirror,
+      JSON.stringify({
+        selectedModel: "prov/model-two",
+        gatewayKey: "magpie-codex-ssh",
+        model: "prov/model-two",
+        settings: { ...settings, sandbox_mode: "workspace-write", hide_agent_reasoning: false },
+      })
+    )
+    await service.exposeTick({ force: true })
+    expect(getTopLevelValue(readHome(".codex/config.toml"), "sandbox_mode")).toBe("workspace-write")
+    expect(getTopLevelValue(readHome(".codex/config.toml"), "hide_agent_reasoning")).toBe("false")
 
     // disconnecting in Magpie restores the mirror (no gatewayKey); the remote config is restored
     fs.writeFileSync(mirror, JSON.stringify({ model: "old/codex-model" }, null, 2))
