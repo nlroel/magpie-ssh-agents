@@ -61,7 +61,7 @@ magpie plugin add @magpie-community/page-ssh-agents
 Or from a local checkout of this repository:
 
 ```bash
-magpie plugin add ./ssh-agents
+magpie plugin add .
 ```
 
 After installing, **SSH Agents** (Chinese UI: 「SSH 远端 Agent」) appears under Plugins in the sidebar. Generated agent packages also appear as individual agent plugins in the Plugins list; that is how Magpie organizes agent plugins.
@@ -229,7 +229,7 @@ magpie plugin add @magpie-community/page-ssh-agents
 或从本仓库本地安装：
 
 ```bash
-magpie plugin add ./ssh-agents
+magpie plugin add .
 ```
 
 安装后在侧边栏 Plugins 组出现 **SSH Agents**（中文界面「SSH 远端 Agent」）。生成的 agent 包会作为独立插件出现在 Plugins 列表中（Agent 插件），这是 Magpie 对 agent 插件的组织方式。
