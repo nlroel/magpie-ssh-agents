@@ -234,6 +234,8 @@ describe("service HTTP surface", () => {
     ])
     expect(boot.models).toEqual(MODELS)
     expect(boot.modelsError).toBe("")
+    expect(Array.isArray(boot.agentSettings.codex)).toBe(true)
+    expect(boot.agentSettings.claude.map((d) => d.key)).toContain("effort")
     expect(boot.dataDir).toBe(dataDir)
     expect(boot.servers).toEqual([])
     expect(boot.exposed).toEqual([])
@@ -313,8 +315,9 @@ describe("service HTTP surface", () => {
       ["/bridge.js", "javascript"],
       ["/style.css", "text/css"],
       ["/icon.svg", "image/svg+xml"],
-      ["/icons/codex.svg", "image/svg+xml"],
     ]
+    const goneIcon = await fetch(`${baseUrl}/icons/codex.svg`)
+    expect(goneIcon.status).toBe(404)
     for (const [pathname, type] of assets) {
       const r = await fetch(`${baseUrl}${pathname}`)
       expect(r.status).toBe(200)
@@ -417,7 +420,7 @@ describe("service HTTP surface", () => {
     expect((await api("/api/connect", { serverId: server.id, agent: "codex", model: "prov/missing" })).status).toBe(400)
     expect(await agentConfigCalls).toBe(0)
 
-    // successful probe discovers codex and exposes it
+    // successful probe discovers codex and exposes it in page-managed state only
     transportCalls = 0
     const probed = await api("/api/probe", { serverId: server.id })
     expect(probed.status).toBe(200)
@@ -428,12 +431,9 @@ describe("service HTTP surface", () => {
     expect(codex.connection).toMatchObject({ model: "old/codex-model", provider: "openai" })
     expect(probed.data.exposed.map((e) => e.id)).toEqual(["codex-ssh"])
     const agentDir = path.join(dataDir, "agents", "codex-ssh")
-    expect(fs.existsSync(path.join(agentDir, "agent.js"))).toBe(true)
-    expect(fs.existsSync(path.join(agentDir, "package.json"))).toBe(true)
-    expect(JSON.parse(fs.readFileSync(path.join(agentDir, "mirror.json"), "utf8")).model).toBe("old/codex-model")
+    expect(fs.existsSync(agentDir)).toBe(false)
     const pluginsDoc = JSON.parse(fs.readFileSync(path.join(cfgDir, "plugins.json"), "utf8"))
-    expect(pluginsDoc.plugins.some((p) => p.spec === agentDir)).toBe(true)
-
+    expect(pluginsDoc.plugins).toEqual([{ spec: pkg.name, options: { port: 0, gatewayKey: "sk-opt" } }])
     const exposed = await api("/api/exposed")
     expect(exposed.data.exposed[0]).toMatchObject({
       id: "codex-ssh",
@@ -441,6 +441,7 @@ describe("service HTTP surface", () => {
       displayName: "Codex · SSH Fake box 2",
       serverId: server.id,
       error: "",
+      desired: { connected: false, model: "old/codex-model", allowedModels: null, settings: {} },
     })
 
     // failing probe records the failure but leaves the exposed entry in place
@@ -463,22 +464,43 @@ describe("service HTTP surface", () => {
     expect(rescan.data.servers[0].probe.ok).toBe(true)
     expect(rescan.data.exposed.map((e) => e.id)).toEqual(["codex-ssh"])
 
-    // a connected mirror pointing at a missing model records the error; a valid one syncs and clears it
-    const mirrorFile = path.join(agentDir, "mirror.json")
-    fs.writeFileSync(mirrorFile, JSON.stringify({ selectedModel: "prov/missing", gatewayKey: "k", model: "prov/missing" }))
-    await service.exposeTick({ force: true })
+    // a missing model is refused before any state changes
+    const badConnect = await api("/api/exposed/connect", { serverId: server.id, kind: "codex", model: "prov/missing" })
+    expect(badConnect.status).toBe(400)
+    expect(badConnect.data.error).toContain("不在本机 Magpie 模型列表里")
     let codexExposed = (await api("/api/exposed")).data.exposed.find((e) => e.id === "codex-ssh")
-    expect(codexExposed.error).toContain("不在本机 Magpie 模型列表里")
     expect(codexExposed.current).toBeNull()
-    fs.writeFileSync(mirrorFile, JSON.stringify({ selectedModel: "prov/m1", gatewayKey: "k", model: "prov/m1" }))
+
+    // invalid model in a model-typed setting is refused too and changes nothing
+    const badSetting = await api("/api/exposed/settings", {
+      serverId: server.id,
+      kind: "claude",
+      settings: { opus: "prov/missing" },
+    })
+    expect(badSetting.status).toBe(400)
+
+    // connecting through the page syncs the remote config without any generated package
     transportCalls = 0
-    await service.exposeTick({ force: true })
-    codexExposed = (await api("/api/exposed")).data.exposed.find((e) => e.id === "codex-ssh")
+    const connected = await api("/api/exposed/connect", {
+      serverId: server.id,
+      kind: "codex",
+      model: "prov/m1",
+      settings: { approval_policy: "never" },
+    })
+    expect(connected.status).toBe(200)
+    codexExposed = connected.data.exposed.find((e) => e.id === "codex-ssh")
     expect(codexExposed.error).toBe("")
     expect(codexExposed.current).toMatchObject({ serverId: server.id, connected: true, model: "prov/m1" })
+    expect(codexExposed.desired.settings).toEqual({ approval_policy: "never" })
+    expect(codexExposed.desired.allowedModels).toBeNull()
     expect(agentConfigCalls).toBe(1)
     expect(transportCalls).toBe(2) // readRemote + writeRemote; no extra post-write probe
+    expect(fs.existsSync(agentDir)).toBe(false)
+    const pluginsAfterConnect = JSON.parse(fs.readFileSync(path.join(cfgDir, "plugins.json"), "utf8"))
+    expect(pluginsAfterConnect.plugins).toEqual([{ spec: pkg.name, options: { port: 0, gatewayKey: "sk-opt" } }])
+
     // a changed Magpie model catalog rewrites connected agent configs too
+    agentConfigCalls = 0
     MODELS.push({
       id: "prov/new-model",
       label: "New Model",
@@ -493,24 +515,55 @@ describe("service HTTP surface", () => {
     })
     try {
       await service.exposeTick({ force: true })
-      expect(agentConfigCalls).toBe(2)
+      expect(agentConfigCalls).toBe(1)
     } finally {
       MODELS.pop()
       await service.exposeTick({ force: true })
     }
-    // disconnecting restores the disconnected state (the stub remote has no manifest to restore)
-    fs.writeFileSync(mirrorFile, JSON.stringify({ model: "old/codex-model" }))
+
+    // changing settings through the page updates the desired state and rewrites the remote
+    agentConfigCalls = 0
+    const updated = await api("/api/exposed/settings", {
+      serverId: server.id,
+      kind: "codex",
+      allowedModels: ["prov/m1"],
+      settings: { approval_policy: "never", sandbox_mode: "read-only" },
+    })
+    expect(updated.status).toBe(200)
+    codexExposed = updated.data.exposed.find((e) => e.id === "codex-ssh")
+    expect(codexExposed.desired.settings).toEqual({ approval_policy: "never", sandbox_mode: "read-only" })
+    expect(codexExposed.desired.allowedModels).toEqual(["prov/m1"])
+    expect(agentConfigCalls).toBeGreaterThanOrEqual(1)
+
+    // deferred model-list changes update desired state without an SSH write; the next tick syncs once
+    agentConfigCalls = 0
+    const deferred = await api("/api/exposed/settings", {
+      serverId: server.id,
+      kind: "codex",
+      allowedModels: null,
+      deferSync: true,
+    })
+    expect(deferred.status).toBe(200)
+    codexExposed = deferred.data.exposed.find((e) => e.id === "codex-ssh")
+    expect(codexExposed.desired.allowedModels).toBeNull()
+    expect(agentConfigCalls).toBe(0)
     await service.exposeTick({ force: true })
-    codexExposed = (await api("/api/exposed")).data.exposed.find((e) => e.id === "codex-ssh")
+    expect(agentConfigCalls).toBe(1)
+
+    // disconnecting restores the disconnected state (the stub remote has no manifest to restore)
+    const offExposed = await api("/api/exposed/disconnect", { serverId: server.id, kind: "codex" })
+    expect(offExposed.status).toBe(200)
+    codexExposed = offExposed.data.exposed.find((e) => e.id === "codex-ssh")
     expect(codexExposed.current).toMatchObject({ serverId: server.id, connected: false, model: "" })
     expect(codexExposed.error).toBe("")
+    expect(codexExposed.desired.connected).toBe(false)
 
     // disconnect without a plugin-managed backup reports a clean error
     const off = await api("/api/disconnect", { serverId: server.id, agent: "codex" })
     expect(off.status).toBe(400)
     expect(off.data.error).toContain("Codex")
 
-    // deleting the server cleans up exposed packages and plugins.json
+    // deleting the server cleans up exposed entries and leaves plugins.json untouched
     const cleared = await api("/api/servers", { servers: [] })
     expect(cleared.status).toBe(200)
     expect(cleared.data.exposed).toEqual([])
@@ -520,7 +573,7 @@ describe("service HTTP surface", () => {
     ])
   })
 
-  test("token persists across service instances and legacy files are cleaned up", () => {
+  test("token persists across service instances and legacy files are left untouched", () => {
     const tokenDir = path.join(tmp, "persist")
     fs.mkdirSync(path.join(tokenDir, "agents"), { recursive: true })
     for (const rel of ["agents/codex-ssh.json", "bridge.json", "bridge-state.json"]) {
@@ -541,7 +594,7 @@ describe("service HTTP surface", () => {
     const a = mk()
     expect(a.token).toMatch(/^[a-f0-9]{48}$/)
     for (const rel of ["agents/codex-ssh.json", "bridge.json", "bridge-state.json"]) {
-      expect(fs.existsSync(path.join(tokenDir, rel))).toBe(false)
+      expect(fs.existsSync(path.join(tokenDir, rel))).toBe(true)
     }
     if (process.platform !== "win32") {
       expect(fs.statSync(path.join(tokenDir, "token")).mode & 0o777).toBe(0o600)
@@ -553,11 +606,13 @@ describe("service HTTP surface", () => {
 })
 
 describe("startService lifecycle", () => {
-  test("starts on port 0, auto-creates a gateway key, attaches to an existing healthy instance, validates ports and closes", async () => {
+  test("starts on port 0 without touching plugins.json, creates keys only on request, attaches to a healthy instance and closes", async () => {
     const startTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-agents-start-"))
     const startCfg = path.join(startTmp, "cfg")
     fs.mkdirSync(startCfg, { recursive: true })
-    fs.writeFileSync(path.join(startCfg, "plugins.json"), JSON.stringify({ plugins: [{ spec: pkg.name }] }))
+    const pluginsFile = path.join(startCfg, "plugins.json")
+    const pluginsRaw = JSON.stringify({ plugins: [{ spec: pkg.name, options: { pageKey: "a".repeat(48) } }] }, null, 2)
+    fs.writeFileSync(pluginsFile, pluginsRaw)
     const prevData = process.env.MAGPIE_SSH_AGENTS_DATA
     const prevXdg = process.env.XDG_CONFIG_HOME
     process.env.MAGPIE_SSH_AGENTS_DATA = path.join(startTmp, "data")
@@ -568,22 +623,35 @@ describe("startService lifecycle", () => {
       await expect(startService({ port: "abc" })).rejects.toThrow("Invalid port")
 
       cliCalls = []
-      first = await startService({ port: 0 }, { configDir: startCfg, magpieRunner: fakeMagpieRunner })
+      const pageKey = "a".repeat(48)
+      first = await startService({ port: 0, pageKey }, { configDir: startCfg, magpieRunner: fakeMagpieRunner })
       expect(first.port).toBeGreaterThan(0)
       expect(typeof first.close).toBe("function")
       const health = await fetch(`http://127.0.0.1:${first.port}/api/health`)
       expect(health.status).toBe(200)
       expect((await health.json()).app).toBe("magpie-ssh-agents")
+      // No startup side effects: no CLI key creation and plugins.json untouched.
+      expect(cliCalls.some((c) => c[0] === "gateway-key" && (c[1] === "add" || c[1] === "rotate"))).toBe(false)
+      expect(fs.readFileSync(pluginsFile, "utf8")).toBe(pluginsRaw)
+      expect(fs.existsSync(path.join(startTmp, "data", "gateway-key.json"))).toBe(false)
+      expect((await fetch(`http://127.0.0.1:${first.port}/?t=${pageAuthToken(pageKey)}`)).status).toBe(200)
+      expect((await fetch(`http://127.0.0.1:${first.port}/setup?t=${pageAuthToken(pageKey)}`)).status).toBe(200)
+      // The setup page / explicit action requests the dedicated named key.
+      const ensured = await fetch(`http://127.0.0.1:${first.port}/api/gateway-key/ensure`, {
+        method: "POST",
+        headers: { "x-magpie-ssh-token": first.token, "content-type": "application/json" },
+        body: "{}",
+      })
+      expect(ensured.status).toBe(200)
+      const ensuredData = await ensured.json()
+      expect(ensuredData.configured).toBe(true)
+      expect(ensuredData.setup.steps.key).toBe(true)
       expect(cliCalls.some((c) => c[0] === "gateway-key" && (c[1] === "add" || c[1] === "rotate"))).toBe(true)
-      expect(cliCalls.some((c) => c[0] === "plugin" && c[1] === "options")).toBe(false)
-      const pluginDoc = JSON.parse(fs.readFileSync(path.join(startCfg, "plugins.json"), "utf8"))
-      const pageKey = pluginDoc.plugins.find((p) => p.spec === pkg.name)?.options?.pageKey
-      expect(pageKey).toMatch(/^[a-f0-9]{48}$/)
       const keyRes = await fetch(`http://127.0.0.1:${first.port}/api/gateway-key`, {
         headers: { "x-magpie-ssh-token": first.token },
       })
       expect((await keyRes.json()).configured).toBe(true)
-      expect((await fetch(`http://127.0.0.1:${first.port}/?t=${pageAuthToken(pageKey)}`)).status).toBe(200)
+      expect(fs.readFileSync(pluginsFile, "utf8")).toBe(pluginsRaw)
 
       const attached = await startService({ port: first.port })
       expect(attached.attached).toBe(true)
@@ -606,39 +674,35 @@ describe("startService lifecycle", () => {
     }
   }, 30000)
 
-  test("migrates an existing gatewayKey option to pageKey and the internal key file", async () => {
+  test("startService never rewrites plugins.json or auto-creates a key for legacy options", async () => {
     const startTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-agents-migrate-"))
     const startCfg = path.join(startTmp, "cfg")
     fs.mkdirSync(startCfg, { recursive: true })
     const pluginsFile = path.join(startCfg, "plugins.json")
-    fs.writeFileSync(
-      pluginsFile,
-      JSON.stringify({ plugins: [{ spec: pkg.name, options: { port: 0, gatewayKey: "sk-migrate-old" } }] })
-    )
+    const raw = JSON.stringify({ plugins: [{ spec: pkg.name, options: { port: 0, gatewayKey: "sk-migrate-old" } }] })
+    fs.writeFileSync(pluginsFile, raw)
     const prevData = process.env.MAGPIE_SSH_AGENTS_DATA
     const prevXdg = process.env.XDG_CONFIG_HOME
     process.env.MAGPIE_SSH_AGENTS_DATA = path.join(startTmp, "data")
     process.env.XDG_CONFIG_HOME = startTmp
     let svc
     try {
+      const calls = []
       svc = await startService(
         { port: 0, gatewayKey: "sk-migrate-old" },
         {
           configDir: startCfg,
-          magpieRunner: async () => {
-            throw new Error("CLI should not be called for an existing key")
+          magpieRunner: async (...args) => {
+            calls.push(args)
+            throw new Error("CLI should not be called on startup")
           },
         }
       )
-      const doc = JSON.parse(fs.readFileSync(pluginsFile, "utf8"))
-      const options = doc.plugins.find((p) => p.spec === pkg.name).options
-      expect(options.port).toBe(0)
-      expect(options.gatewayKey).toBeUndefined()
-      expect(options.pageKey).toMatch(/^[a-f0-9]{48}$/)
-      const stored = JSON.parse(fs.readFileSync(path.join(startTmp, "data", "gateway-key.json"), "utf8"))
-      expect(stored).toMatchObject({ key: "sk-migrate-old", optionKey: "" })
-      expect((await fetch(`http://127.0.0.1:${svc.port}/?t=${pageAuthToken(options.pageKey)}`)).status).toBe(200)
-      expect((await fetch(`http://127.0.0.1:${svc.port}/?t=${pageAuthToken("sk-migrate-old")}`)).status).toBe(401)
+      expect(fs.readFileSync(pluginsFile, "utf8")).toBe(raw)
+      expect(calls).toEqual([])
+      expect(fs.existsSync(path.join(startTmp, "data", "gateway-key.json"))).toBe(false)
+      expect((await fetch(`http://127.0.0.1:${svc.port}/?t=${pageAuthToken("sk-migrate-old")}`)).status).toBe(200)
+      expect((await fetch(`http://127.0.0.1:${svc.port}/setup?t=${pageAuthToken("sk-migrate-old")}`)).status).toBe(200)
       const info = await fetch(`http://127.0.0.1:${svc.port}/api/gateway-key`, {
         headers: { "x-magpie-ssh-token": svc.token },
       })
@@ -654,4 +718,66 @@ describe("startService lifecycle", () => {
       fs.rmSync(startTmp, { recursive: true, force: true })
     }
   }, 30000)
+
+  test("ui state persists favorites, preferences and setup flags; setup status and gateway confirmation work", async () => {
+    const uiStateFile = path.join(dataDir, "ui-state.json")
+    fs.rmSync(uiStateFile, { force: true })
+    try {
+      const saved = await api("/api/ui-state", { favorites: ["deepseek/deepseek-flash", "group/live", "deepseek/deepseek-flash"], modelsBy: "maker", setupGuideHidden: true })
+      expect(saved.status).toBe(200)
+      expect(saved.data.uiState).toEqual({
+        favorites: ["deepseek/deepseek-flash", "group/live"],
+        modelsBy: "maker",
+        setupDone: false,
+        setupDismissed: false,
+        setupGuideHidden: true,
+      })
+      const read = await api("/api/ui-state")
+      expect(read.data).toEqual(saved.data.uiState)
+      if (process.platform !== "win32") expect(fs.statSync(uiStateFile).mode & 0o777).toBe(0o600)
+      const dismissed = await api("/api/ui-state", { setupDismissed: true })
+      expect(dismissed.data.uiState).toMatchObject({ setupDismissed: true, setupGuideHidden: true, setupDone: false })
+      const status = await api("/api/setup/status")
+      expect(status.status).toBe(200)
+      expect(status.data.steps).toHaveProperty("key")
+      expect(status.data.steps).toHaveProperty("server")
+      expect(status.data.steps).toHaveProperty("gateway")
+      expect(status.data.uiState.setupDismissed).toBe(true)
+      expect((await fetch(`${baseUrl}/api/setup/status`)).status).toBe(401)
+      const boot = await api("/api/bootstrap")
+      expect(boot.data.setup).toMatchObject({ steps: expect.any(Object), uiState: expect.any(Object) })
+      expect(boot.data.routingGroups).toBeUndefined()
+    } finally {
+      fs.rmSync(uiStateFile, { force: true })
+    }
+  })
+
+  test("setup page and static setup assets require the page capability", async () => {
+    const token = pageAuthToken("sk-opt")
+    expect((await fetch(`${baseUrl}/setup`)).status).toBe(401)
+    expect((await fetch(`${baseUrl}/setup?t=wrong`)).status).toBe(401)
+    const page = await fetch(`${baseUrl}/setup?t=${token}&theme=light&lang=zh-CN`)
+    expect(page.status).toBe(200)
+    const html = await page.text()
+    expect(html).toContain("window.__SSH_AGENTS__")
+    expect(html).toContain(service.token)
+    expect(html).toContain("./setup.js")
+    expect(page.headers.get("content-security-policy")).toContain("frame-ancestors")
+    const js = await fetch(`${baseUrl}/setup.js`)
+    expect(js.status).toBe(200)
+    expect(js.headers.get("content-type")).toContain("javascript")
+    expect((await fetch(`${baseUrl}/api/providers`)).status).toBe(401)
+  })
+
+  test("confirming a server gateway URL updates the server and setup status", async () => {
+    const created = await api("/api/servers", { servers: [{ name: "GW box", host: "gw-box" }] })
+    const server = created.data.servers[0]
+    expect((await api("/api/servers/gateway", { serverId: server.id, gatewayUrl: "ftp://bad" })).status).toBe(400)
+    const res = await api("/api/servers/gateway", { serverId: server.id, gatewayUrl: "http://192.168.1.10:3425" })
+    expect(res.status).toBe(200)
+    expect(res.data.servers[0].gatewayUrl).toBe("http://192.168.1.10:3425")
+    expect(res.data.setup.steps.gateway).toBe(true)
+    const bad = await api("/api/servers/gateway", { serverId: server.id, gatewayUrl: "ftp://bad" })
+    expect(bad.status).toBe(400)
+  })
 })

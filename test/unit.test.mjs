@@ -11,27 +11,18 @@ import { filterGeneratedFiles } from "../lib/agent-models.mjs"
 import {
   EXPOSE_KINDS,
   assignAgentId,
-  cleanupLegacy,
-  ensureInstanceFiles,
   exposeKind,
   exposedStatePath,
-  iconDataUrl,
-  instancePaths,
+  normalizeDesired,
   readExposedState,
-  readInstanceMirror,
   readJsonFile,
-  registerExposedPlugins,
-  removeInstanceDir,
-  renderAgentJs,
-  renderPackageJson,
-  seedMirrorModel,
   writeExposedState,
 } from "../lib/expose.mjs"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
 import { codexSettingsFromMirror } from "../lib/codex-settings.mjs"
+import { agentSettingsSchema, sanitizeAgentSettings } from "../lib/agent-settings.mjs"
 
 describe("toml editor", () => {
   const sample = `# my config
@@ -310,6 +301,8 @@ enabled-reasoning-efforts = [
     const files = mergeOpencode({}, gen)
     expect(files).toHaveLength(1)
     expect(files[0].path).toBe(".config/opencode/opencode.json")
+    // The fresh file holds the Magpie provider API key, so it must be 0600.
+    expect(files[0].mode).toBe("0600")
   })
 
   test("grok merge writes [models] and the model block, keeping other content", () => {
@@ -533,13 +526,11 @@ describe("remote report parser", () => {
 
 
 describe("expose helpers", () => {
-  test("expose kinds cover the five classic agents with Magpie's own icons", () => {
+  test("expose kinds cover the five classic agents with stable ids", () => {
     expect(EXPOSE_KINDS.map((k) => k.kind)).toEqual(["claude", "codex", "opencode", "grok", "dsh"])
     expect(EXPOSE_KINDS.map((k) => k.idBase)).toEqual(["claude-ssh", "codex-ssh", "opencode-ssh", "grok-ssh", "dsh-ssh"])
-    for (const meta of EXPOSE_KINDS) {
-      expect(iconDataUrl(meta.icon)).toMatch(/^data:image\/svg\+xml;base64,/)
-    }
     expect(exposeKind("grok").name).toBe("Grok Build")
+    expect(exposeKind("nope")).toBeNull()
   })
 
   test("agent id: first server gets <kind>-ssh, later servers get a suffix", () => {
@@ -552,110 +543,18 @@ describe("expose helpers", () => {
     expect(c).toBe("codex-ssh-bbbbbbbb-2")
   })
 
-  test("generated agent.js and package.json", () => {
-    const js = renderAgentJs({
-      id: "codex-ssh",
-      displayName: "Codex · SSH gpu-box",
-      icon: iconDataUrl("codex"),
-      mirror: "C:\\data\\agents\\codex-ssh\\mirror.json",
-      serverName: "gpu-box",
-      agentName: "Codex",
+  test("normalizeDesired keeps the page-managed contract", () => {
+    expect(normalizeDesired(null)).toEqual({ connected: false, model: "", allowedModels: null, settings: {} })
+    expect(normalizeDesired({ connected: true, model: "prov/m1", allowedModels: ["prov/m1", "prov/m1", { id: "prov/m2" }], settings: { effort: "high" } })).toEqual({
+      connected: true,
+      model: "prov/m1",
+      allowedModels: ["prov/m1", "prov/m2"],
+      settings: { effort: "high" },
     })
-    expect(js).toContain('id: "codex-ssh"')
-    expect(js).toContain('name: "Codex · SSH gpu-box"')
-    expect(js).toContain('icon: "data:image/svg+xml;base64,')
-    expect(js).toContain('config: "C:/data/agents/codex-ssh/mirror.json"')
-    expect(js).toContain("export function connect({ gateway, model })")
-    const pkg = JSON.parse(renderPackageJson({ id: "codex-ssh", displayName: "Codex · SSH gpu-box", serverName: "gpu-box", agentName: "Codex" }))
-    expect(pkg.magpie.agent).toBe("./agent.js")
-    expect(pkg.magpie.name).toBe("Codex · SSH gpu-box")
-    expect(pkg.name).toBe("magpie-ssh-agent-codex-ssh")
+    expect(normalizeDesired({ allowedModels: [] }, "remote/model")).toMatchObject({ model: "remote/model", allowedModels: null })
   })
 
-  test("ensureInstanceFiles seeds the mirror with the remote model and keeps it", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expose-unit-"))
-    try {
-      const meta = exposeKind("codex")
-      const entry = { id: "codex-ssh" }
-      const server = { id: "s1", name: "gpu-box" }
-      ensureInstanceFiles({ dataDir: dir, entry, meta, server, displayName: "Codex · SSH gpu-box", seedModel: "prov/remote-model" })
-      const paths = instancePaths(dir, "codex-ssh")
-      expect(JSON.parse(fs.readFileSync(paths.mirror, "utf8")).model).toBe("prov/remote-model")
-      expect(fs.existsSync(paths.agent)).toBe(true)
-      expect(fs.existsSync(paths.pkg)).toBe(true)
-      fs.writeFileSync(paths.mirror, JSON.stringify({ model: "chosen-by-magpie" }))
-      ensureInstanceFiles({ dataDir: dir, entry, meta, server, displayName: "Codex · SSH gpu-box", seedModel: "seed" })
-      expect(JSON.parse(fs.readFileSync(paths.mirror, "utf8")).model).toBe("chosen-by-magpie")
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("mirror parsing and seeding", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expose-unit-"))
-    try {
-      const mirror = path.join(dir, "mirror.json")
-      fs.writeFileSync(mirror, JSON.stringify({ model: "remote/model" }))
-      expect(readInstanceMirror(mirror).desired).toEqual({ connected: false, model: "remote/model" })
-      expect(seedMirrorModel(mirror, "remote/model-2")).toBe(true)
-      expect(JSON.parse(fs.readFileSync(mirror, "utf8")).model).toBe("remote/model-2")
-      fs.writeFileSync(mirror, JSON.stringify({ selectedModel: "prov/m1", gatewayKey: "magpie-codex-ssh", model: "prov/m1" }))
-      expect(readInstanceMirror(mirror).desired).toEqual({ connected: true, model: "prov/m1" })
-      expect(seedMirrorModel(mirror, "something-else")).toBe(false)
-      fs.writeFileSync(mirror, JSON.stringify({ model: "magpie/prov/m2", selectedModel: "prov/m2", gatewayKey: "k" }))
-      expect(readInstanceMirror(mirror).desired).toEqual({ connected: true, model: "prov/m2" })
-      fs.writeFileSync(mirror, "{not json")
-      expect(readInstanceMirror(mirror).ok).toBe(false)
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("registerExposedPlugins adds our packages, drops stale ones, keeps the rest", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expose-unit-"))
-    try {
-      const root = path.join(dir, "agents")
-      const cfg = path.join(dir, "cfg")
-      fs.mkdirSync(cfg, { recursive: true })
-      const pluginFile = path.join(cfg, "plugins.json")
-      fs.writeFileSync(
-        pluginFile,
-        JSON.stringify({
-          plugins: [{ spec: "C:/other/plugin", options: { apiKey: "secret" } }, { spec: path.join(root, "gone") }, { spec: path.join(root, "a") }],
-        })
-      )
-      const changed = registerExposedPlugins(cfg, root, [path.join(root, "a"), path.join(root, "b")])
-      expect(changed).toBe(true)
-      const doc = JSON.parse(fs.readFileSync(pluginFile, "utf8"))
-      expect(doc.plugins.map((p) => p.spec)).toEqual(["C:/other/plugin", path.join(root, "a"), path.join(root, "b")])
-      expect(doc.plugins[0].options).toEqual({ apiKey: "secret" })
-      if (process.platform !== "win32") {
-        expect(fs.statSync(pluginFile).mode & 0o777).toBe(0o600)
-      }
-      expect(registerExposedPlugins(cfg, root, [path.join(root, "a"), path.join(root, "b")])).toBe(false)
-      registerExposedPlugins(cfg, root, [])
-      expect(JSON.parse(fs.readFileSync(pluginFile, "utf8")).plugins.map((p) => p.spec)).toEqual(["C:/other/plugin"])
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("registerExposedPlugins never overwrites an unreadable plugins.json", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expose-unit-"))
-    try {
-      const root = path.join(dir, "agents")
-      const cfg = path.join(dir, "cfg")
-      fs.mkdirSync(cfg, { recursive: true })
-      const pluginFile = path.join(cfg, "plugins.json")
-      fs.writeFileSync(pluginFile, '{"plugins": [{"spec": "keep", "options": {"apiKey": "secret"}}]')
-      expect(registerExposedPlugins(cfg, root, [path.join(root, "a")])).toBe(false)
-      expect(fs.readFileSync(pluginFile, "utf8")).toBe('{"plugins": [{"spec": "keep", "options": {"apiKey": "secret"}}]')
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("exposed state files round-trip, sanitize corrupt content and clean up legacy/instance dirs", () => {
+  test("exposed state files round-trip and sanitize corrupt content", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expose-unit-"))
     try {
       expect(exposedStatePath(dir)).toBe(path.join(dir, "exposed.json"))
@@ -670,107 +569,171 @@ describe("expose helpers", () => {
       fs.writeFileSync(path.join(dir, "array.json"), "[1,2]")
       expect(readJsonFile(path.join(dir, "array.json"), { fallback: true })).toEqual({ fallback: true })
       expect(readJsonFile(path.join(dir, "missing.json"), null)).toBeNull()
-
-      for (const rel of ["agents/codex-ssh.json", "bridge.json", "bridge-state.json", "keep.txt"]) {
-        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true })
-        fs.writeFileSync(path.join(dir, rel), "x")
-      }
-      cleanupLegacy(dir)
-      expect(fs.existsSync(path.join(dir, "agents/codex-ssh.json"))).toBe(false)
-      expect(fs.existsSync(path.join(dir, "bridge.json"))).toBe(false)
-      expect(fs.existsSync(path.join(dir, "bridge-state.json"))).toBe(false)
-      expect(fs.existsSync(path.join(dir, "keep.txt"))).toBe(true)
-
-      const paths = instancePaths(dir, "codex-ssh")
-      fs.mkdirSync(paths.dir, { recursive: true })
-      fs.writeFileSync(paths.agent, "x")
-      removeInstanceDir(dir, "codex-ssh")
-      expect(fs.existsSync(paths.dir)).toBe(false)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+})
 
-  test("generated agent module exports metadata and its connect() writes the mirror Magpie expects", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "expose-unit-"))
-    try {
-      const meta = exposeKind("codex")
-      const entry = { id: "codex-ssh" }
-      const server = { id: "s1", name: "gpu-box" }
-      expect(ensureInstanceFiles({ dataDir: dir, entry, meta, server, displayName: "Codex · SSH gpu-box", seedModel: "remote/model" })).toBe(true)
-      const paths = instancePaths(dir, "codex-ssh")
-      const mod = await import(pathToFileURL(paths.agent).href)
-      expect(mod.agent).toMatchObject({
-        id: "codex-ssh",
-        name: "Codex · SSH gpu-box",
-        icon: iconDataUrl("codex"),
-        config: paths.mirror.replace(/\\/g, "/"),
-        model: "model",
-      })
-      expect(mod.agent.notice).toContain("gpu-box")
-      expect(Array.isArray(mod.agent.settings)).toBe(true)
-      expect(mod.agent.settings.length).toBeGreaterThan(10)
-      expect(mod.agent.settings.find((s) => s.key === "approval_policy")).toMatchObject({
-        type: "choice",
-        path: "settings.approval_policy",
-      })
-      expect(mod.agent.settings.find((s) => s.key === "approval_policy").labels.zh).toBe("审批策略")
-      expect(mod.agent.settings.find((s) => s.key === "hide_agent_reasoning")).toMatchObject({ type: "toggle", default: false })
-      for (const setting of mod.agent.settings) {
-        expect(setting.key).toBeTruthy()
-        expect(setting.path).toMatch(/^settings\./)
-        if (setting.type === "choice") {
-          expect(setting.options.length).toBeGreaterThan(1)
-          for (const option of setting.options) {
-            expect(typeof option.value).toBe("string")
-            expect(option.value.length).toBeGreaterThan(0)
-            expect(option.value).not.toMatch(/[\r\n]/)
-          }
-        }
-      }
-      const out = mod.connect({
-        gateway: { url: "http://192.168.1.10:3425", v1: "http://192.168.1.10:3425/v1", key: "magpie-codex-ssh" },
-        model: { id: "prov/m1" },
-      })
-      expect(out).toEqual({
-        selectedModel: "prov/m1",
-        gatewayUrl: "http://192.168.1.10:3425",
-        gatewayV1: "http://192.168.1.10:3425/v1",
-        gatewayKey: "magpie-codex-ssh",
-      })
-      fs.writeFileSync(paths.mirror, JSON.stringify({ ...out, model: out.selectedModel }, null, 2))
-      expect(readInstanceMirror(paths.mirror).desired).toEqual({ connected: true, model: "prov/m1" })
-      expect(mod.connect({})).toEqual({
-        selectedModel: undefined,
-        gatewayUrl: undefined,
-        gatewayV1: undefined,
-        gatewayKey: undefined,
-      })
-      // an existing mirror is kept, unchanged files are not rewritten and a renamed server updates the package
-      expect(ensureInstanceFiles({ dataDir: dir, entry, meta, server, displayName: "Codex · SSH gpu-box", seedModel: "seed" })).toBe(false)
-      expect(JSON.parse(fs.readFileSync(paths.mirror, "utf8")).model).toBe("prov/m1")
-      expect(
-        ensureInstanceFiles({
-          dataDir: dir,
-          entry,
-          meta,
-          server: { id: "s1", name: "gpu-box-2" },
-          displayName: "Codex · SSH gpu-box-2",
-          seedModel: "seed",
-        })
-      ).toBe(true)
-      expect(fs.readFileSync(paths.agent, "utf8")).toContain('name: "Codex · SSH gpu-box-2"')
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
+describe("agent-specific settings schemas and merges", () => {
+  test("schemas cover Claude, OpenCode, Grok, Codex and validate unsafe input", () => {
+    for (const kind of ["claude", "codex", "opencode", "grok"]) {
+      expect(agentSettingsSchema(kind).length).toBeGreaterThan(0)
     }
+    expect(agentSettingsSchema("claude").map((d) => d.key)).toEqual(expect.arrayContaining(["effort", "ultracode", "permission_mode", "opus", "sonnet", "haiku", "fable", "subagent", "auto_mode", "advisor"]))
+    expect(agentSettingsSchema("opencode").map((d) => d.key)).toEqual(expect.arrayContaining(["small_model", "protocol"]))
+    expect(agentSettingsSchema("grok").map((d) => d.key)).toContain("effort")
+    expect(sanitizeAgentSettings("claude", { effort: "high", ultracode: true, permission_mode: "plan", opus: "prov/m1", unknown: "x" })).toEqual({
+      effort: "high",
+      ultracode: true,
+      permission_mode: "plan",
+      opus: "prov/m1",
+    })
+    expect(sanitizeAgentSettings("claude", { effort: "bogus", opus: "a\nb" })).toEqual({})
+    expect(sanitizeAgentSettings("opencode", { small_model: "prov/m1", protocol: "openai-responses" })).toEqual({
+      small_model: "prov/m1",
+      protocol: "openai-responses",
+    })
+    expect(sanitizeAgentSettings("grok", { effort: "high" })).toEqual({ effort: "high" })
+    expect(sanitizeAgentSettings("codex", { approval_policy: "never", bad: 1 })).toEqual({ approval_policy: "never" })
   })
 
-  test("iconDataUrl returns an empty string for unknown icons and caches known ones", () => {
-    expect(iconDataUrl("does-not-exist")).toBe("")
-    expect(iconDataUrl("does-not-exist")).toBe("")
-    const a = iconDataUrl("claude")
-    expect(iconDataUrl("claude")).toBe(a)
-    expect(a).toMatch(/^data:image\/svg\+xml;base64,/)
+  test("claude merge applies pending agent settings and clears ones removed later", () => {
+    const gen = [
+      {
+        path: ".claude/settings.json",
+        content: JSON.stringify({ model: "claude-opus-4-6", env: { ANTHROPIC_BASE_URL: "http://gw:3425", ANTHROPIC_DEFAULT_OPUS_MODEL: "gen-opus" } }),
+      },
+    ]
+    const settings = {
+      effort: "high",
+      ultracode: true,
+      permission_mode: "plan",
+      opus: "prov/opus",
+      sonnet: "prov/sonnet",
+      subagent: "prov/sub",
+      auto_mode: "prov/auto",
+      advisor: "prov/advisor",
+    }
+    const files = mergeClaude({}, gen, { settings, prevSettings: {} })
+    const doc = JSON.parse(files[0].content)
+    expect(doc.effortLevel).toBe("high")
+    expect(doc.modelSettings["claude-opus-4-6"].effortLevel).toBe("high")
+    expect(doc.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("prov/opus")
+    expect(doc.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("prov/sonnet")
+    expect(doc.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("prov/sub")
+    expect(doc.env.CLAUDE_CODE_AUTO_MODE_MODEL).toBe("prov/auto")
+    expect(doc.advisorModel).toBe("prov/advisor")
+    expect(doc.env.CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL).toBe("1")
+    expect(doc.ultracode).toBe(true)
+    expect(doc.permissions).toEqual({ defaultMode: "plan" })
+
+    const cleared = mergeClaude({ ".claude/settings.json": { exists: true, content: files[0].content } }, gen, {
+      settings: {},
+      prevSettings: settings,
+    })
+    const after = JSON.parse(cleared[0].content)
+    expect(after.effortLevel).toBeUndefined()
+    expect(after.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("gen-opus")
+    expect(after.env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined()
+    expect(after.env.CLAUDE_CODE_AUTO_MODE_MODEL).toBeUndefined()
+    expect(after.advisorModel).toBeUndefined()
+    expect(after.ultracode).toBeUndefined()
+    expect(after.permissions).toBeUndefined()
+  })
+
+  test("claude merge supports max effort env and bypass permission consent", () => {
+    const gen = [{ path: ".claude/settings.json", content: JSON.stringify({ model: "claude-opus-4-6", env: {} }) }]
+    const doc = JSON.parse(
+      mergeClaude({}, gen, { settings: { effort: "max", permission_mode: "bypassPermissions" }, prevSettings: {} })[0].content
+    )
+    expect(doc.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("max")
+    expect(doc.permissions.defaultMode).toBe("bypassPermissions")
+    expect(doc.skipDangerousModePermissionPrompt).toBe(true)
+    expect(doc.effortLevel).toBeUndefined()
+  })
+
+  test("opencode merge applies small_model and protocol, and removes small_model when cleared", () => {
+    const gen = [
+      {
+        path: ".config/opencode/opencode.json",
+        content: JSON.stringify({
+          model: "magpie/prov/m1",
+          provider: { magpie: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://gw/v1" } } },
+        }),
+      },
+    ]
+    const files = mergeOpencode({}, gen, { settings: { small_model: "prov/small", protocol: "openai-responses" } })
+    const doc = JSON.parse(files[0].content)
+    expect(doc.small_model).toBe("magpie/prov/small")
+    expect(doc.provider.magpie.npm).toBe("@ai-sdk/openai")
+    const files2 = mergeOpencode({ ".config/opencode/opencode.json": { exists: true, content: files[0].content } }, gen, {
+      settings: {},
+      prevSettings: { small_model: "prov/small", protocol: "openai-responses" },
+    })
+    const doc2 = JSON.parse(files2[0].content)
+    expect(doc2.small_model).toBeUndefined()
+    expect(doc2.provider.magpie.npm).toBe("@ai-sdk/openai-compatible")
+  })
+
+  test("grok merge writes every Magpie model table, safety defaults and effort clearing", () => {
+    const models = [
+      { id: "prov/m1", label: "M1", context: 200000, reasoningLevels: ["low", "high"] },
+      { id: "prov/gpt", label: "GPT", context: 0, reasoningLevels: [], nativeEndpoints: ["/v1/responses"] },
+    ]
+    const files = mergeGrok(
+      { ".grok/config.toml": { exists: true, content: '[models]\ndefault = "grok-4"\nsession_summary = "grok-4"\n' } },
+      {
+        modelId: "prov/m1",
+        modelInfo: models[0],
+        models,
+        gatewayUrl: "http://gw:3425",
+        gatewayKey: "k",
+        settings: { effort: "high" },
+        prevSettings: {},
+      }
+    )
+    const text = files[0].content
+    expect(tableEntries(text, "models").default).toBe("magpie/prov/m1")
+    expect(tableEntries(text, "models").default_reasoning_effort).toBe("high")
+    expect(tableEntries(text, "models").session_summary).toBe("grok-4")
+    expect(tableEntries(text, "features").campaigns).toBe("false")
+    expect(tableEntries(text, 'model."magpie/prov/m1"').model).toBe("prov/m1")
+    expect(tableEntries(text, 'model."magpie/prov/gpt"').api_backend).toBe("responses")
+    const cleared = mergeGrok({ ".grok/config.toml": { exists: true, content: text } }, {
+      modelId: "prov/m1",
+      modelInfo: models[0],
+      models: [models[0]],
+      gatewayUrl: "http://gw:3425",
+      gatewayKey: "k",
+      settings: {},
+      prevSettings: { effort: "high" },
+    })
+    expect(tableEntries(cleared[0].content, "models").default_reasoning_effort).toBeUndefined()
+  })
+
+  test("codex merge clears keys for settings removed later and keeps user keys", () => {
+    const gen = [
+      { path: ".codex/config.toml", content: 'model = "p/m"\nmodel_provider = "magpie"\n' },
+      { path: ".codex/magpie-models.json", content: "{}" },
+    ]
+    const files = mergeCodex({}, gen, {
+      settings: { approval_policy: "never", default_subagent_model: "prov/sub", allow_login_shell: false },
+      prevSettings: {},
+    })
+    let text = files[0].content
+    expect(getTopLevelValue(text, "approval_policy")).toBe("never")
+    expect(tableEntries(text, "agents").default_subagent_model).toBe("prov/sub")
+    expect(getTopLevelValue(text, "allow_login_shell")).toBe("false")
+    const cleared = mergeCodex({ ".codex/config.toml": { exists: true, content: text + '\n[projects."/x"]\ntrust_level = "trusted"\n' } }, gen, {
+      settings: {},
+      prevSettings: { approval_policy: "never", default_subagent_model: "prov/sub", allow_login_shell: false },
+    })
+    text = cleared[0].content
+    expect(getTopLevelValue(text, "approval_policy")).toBe("")
+    expect(tableEntries(text, "agents").default_subagent_model).toBeUndefined()
+    expect(getTopLevelValue(text, "allow_login_shell")).toBe("")
+    expect(text).toContain('[projects."/x"]')
   })
 })
 
@@ -979,6 +942,8 @@ describe("remote scripts, report parser and transport errors", () => {
     expect(probe).toContain('echo "PROTO 1"')
     expect(probe).not.toContain("Authorization")
     expect(probe).not.toContain("sk-test")
+    expect(probe).toContain("magpie gateway key")
+    expect(probe).toContain('echo "GW $(b64 "$u") $(b64 "${code:-000}") $mag"')
     expect(probe).toContain("http://192.168.1.10:3425")
     expect(probe).toContain("http://10.0.0.2:3425")
     expect(probe).toContain("emit_file '.magpie-ssh-agents/state.json'")
@@ -1035,6 +1000,11 @@ describe("remote scripts, report parser and transport errors", () => {
     expect(r.files[".magpie-ssh-agents/state.json"]).toBe(state)
     expect(r.gateway).toEqual([{ url: "http://gw:1", code: "200" }])
     expect(r.complete).toBe(true)
+    const flagged = parseReport("PROTO 1\nGW_BEGIN\n" + `GW ${b64("http://gw:1")} ${b64("401")} 1\nGW ${b64("http://other:1")} ${b64("200")} 0\n` + "GW_END\nEND\n")
+    expect(flagged.gateway).toEqual([
+      { url: "http://gw:1", code: "401", magpie: true },
+      { url: "http://other:1", code: "200", magpie: false },
+    ])
 
     const broken = parseReport("PROTO 1\nFILE .x 1\nAAAA\n")
     expect(broken.complete).toBe(false)
@@ -1224,6 +1194,35 @@ describe("action summaries and preconditions", () => {
       connectAgent(transport, { gatewayKey: "k", modelInfo: { reasoningLevels: ["low"] } }, { agentId: "codex", modelId: "m", effort: "high" })
     ).rejects.toThrow(/不支持推理强度/)
     await expect(disconnectAgent(transport, {}, { agentId: "unknown" })).rejects.toThrow(/不支持的 agent/)
+  })
+
+  test("connectAgent only writes the key for an explicit or identified Magpie gateway", async () => {
+    const b64 = (s) => Buffer.from(String(s), "utf8").toString("base64")
+    const reportFor = (url, flag) => ["PROTO 1", "GW_BEGIN", `GW ${b64(url)} ${b64("401")} ${flag}`, "GW_END", "END"].join("\n")
+    const transportFor = (url, flag) => ({
+      run: async (script) => {
+        if (script.includes("GW_BEGIN")) return { code: 0, stdout: reportFor(url, flag), stderr: "", timedOut: false }
+        return { code: 0, stdout: "OK\n", stderr: "", timedOut: false }
+      },
+    })
+    const base = { gatewayKey: "k", modelInfo: { reasoningLevels: [] }, candidateUrls: ["http://10.0.0.5:3425"] }
+    await expect(
+      connectAgent(transportFor("http://10.0.0.5:3425", 0), base, { agentId: "grok", modelId: "prov/m1" })
+    ).rejects.toThrow(/无法访问本机 Magpie 网关/)
+    // An address the user typed (server or plugin option) may be used.
+    const explicit = await connectAgent(
+      transportFor("http://10.0.0.5:3425", 0),
+      { ...base, server: { gatewayUrl: "http://10.0.0.5:3425" } },
+      { agentId: "grok", modelId: "prov/m1" }
+    )
+    expect(explicit.gatewayUrl).toBe("http://10.0.0.5:3425")
+    // An autodetected candidate needs to identify itself as Magpie.
+    const identified = await connectAgent(
+      transportFor("http://10.0.0.5:3425", 1),
+      base,
+      { agentId: "grok", modelId: "prov/m1" }
+    )
+    expect(identified.gatewayUrl).toBe("http://10.0.0.5:3425")
   })
 
   test("connectAgent explains unreachable gateway errors", async () => {

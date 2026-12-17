@@ -30,7 +30,7 @@ SOFTWARE.
 
 ## Agent icons
 
-The agent icons in `assets/icons/` and `ui/icons/` are taken from [yetone/magpie](https://github.com/yetone/magpie) (`internal/gui/assets/icons/`), which imported them from [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT, Copyright (c) 2023 LobeHub), so the exposed agents show the same icons as Magpie's own Agents page.
+The agent and maker icons embedded in `ui/app.js` (the monochrome SVGs and the `COLOR_SVG` data URLs: `claude`, `codex`, `dsh`, `claude-color`, `openai`, `gemini-color`, `deepseek-color`, `xai`, `qwen-color`, `kimi`, `zhipu-color`, `minimax-color`, `mistral-color`, `mimocode`, `stepfun`) are taken from [yetone/magpie](https://github.com/yetone/magpie) (`internal/gui/assets/icons/`), which imported them from [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT, Copyright (c) 2023 LobeHub), so the rows and model list draw the same icons as Magpie's own pages without separate icon files. Provider icons are not bundled: the page requests `providers:list` through Magpie's page bridge. Unknown providers fall back to embedded local icons or a colored initial.
 
 ```text
 MIT License

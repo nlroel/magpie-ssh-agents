@@ -30,6 +30,7 @@ function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agen
     },
   }
   const replaced = []
+  let reloads = 0
   const timers = []
   let onTheme = null
   const loc = new URL(href)
@@ -44,6 +45,9 @@ function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agen
       hostname: hostname ?? loc.hostname,
       href,
       replace: (url) => replaced.push(String(url)),
+      reload: () => {
+        reloads++
+      },
     },
     document: {
       documentElement: { lang: "en" },
@@ -67,6 +71,9 @@ function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agen
     els,
     replaced,
     timers,
+    get reloads() {
+      return reloads
+    },
     sandbox,
     get onTheme() {
       return onTheme
@@ -96,7 +103,7 @@ describe("page package metadata and PR page rules", () => {
     expect(pkg.magpie.page.title).toBe("SSH Agents")
     expect(pkg.magpie.page.titles.zh).toBe("SSH 远端 Agent")
     expect(pkg.magpie.page.titles["zh-TW"]).toBe("SSH 遠端 Agent")
-    expect(pkg.magpie.permissions).toEqual([])
+    expect(pkg.magpie.permissions).toEqual(["providers:list"])
     expect(pkg.magpie.page.service).toEqual({ port: 3489, option: "port" })
     expect(pkg.magpie.options.port).toBe(3489)
   })
@@ -120,7 +127,7 @@ describe("page package metadata and PR page rules", () => {
   })
 
   test("every runtime file ships and documentation files exist", () => {
-    for (const entry of ["index.mjs", "lib", "assets", "page", "ui", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+    for (const entry of ["index.mjs", "lib", "page", "ui", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]) {
       expect(pkg.files).toContain(entry)
       expect(fs.existsSync(path.join(ROOT, entry))).toBe(true)
     }
@@ -161,7 +168,7 @@ describe("page package metadata and PR page rules", () => {
   })
 
   test("page scripts read no undeclared permissions and reach no network", () => {
-    expect(pkg.magpie.permissions).toEqual([])
+    expect(pkg.magpie.permissions).toEqual(["providers:list"])
     for (const file of fs.readdirSync(PAGE).filter((f) => f.endsWith(".js"))) {
       const src = fs.readFileSync(path.join(PAGE, file), "utf8")
       expect(src).not.toMatch(/\bmagpie\s*\??\.\s*read\s*\(/)
@@ -188,6 +195,27 @@ describe("page package metadata and PR page rules", () => {
     expect(ctx.sandbox.document.title).toBe("SSH 远端 Agent")
   })
 
+  test("launcher creates pageKey through Magpie options.set and reloads the hosted page", async () => {
+    let saved = null
+    const ctx = runBoot({
+      magpie: {
+        ready: Promise.resolve({ dark: false, lang: "en" }),
+        options: {
+          get: async () => ({ port: 3489 }),
+          set: async (opts) => {
+            saved = opts
+            return opts
+          },
+        },
+      },
+    })
+    await ctx.flush()
+    expect(saved).toMatchObject({ port: 3489 })
+    expect(saved.pageKey).toMatch(/^[a-f0-9]{48}$/)
+    expect(ctx.reloads).toBe(1)
+    expect(ctx.replaced).toEqual([])
+  })
+
   test("launcher defaults to 127.0.0.1:3489 with a page capability derived from gatewayKey", async () => {
     const ctx = runBoot({
       magpie: {
@@ -199,6 +227,7 @@ describe("page package metadata and PR page rules", () => {
     expect(ctx.replaced).toHaveLength(1)
     const url = new URL(ctx.replaced[0])
     expect(url.origin).toBe("http://127.0.0.1:3489")
+    expect(url.pathname).toBe("/setup")
     expect(url.searchParams.get("t")).toBe(pageAuthToken("sk-page"))
     expect(url.searchParams.get("uiOrigin")).toBeNull()
     expect(ctx.sandbox.document.title).toBe("SSH Agents")
@@ -258,7 +287,7 @@ describe("page package metadata and PR page rules", () => {
     expect(ctx.replaced).toHaveLength(1)
     const url = new URL(ctx.replaced[0])
     expect(url.origin).toBe("https://magpie.example")
-    expect(url.pathname).toBe("/_magpie/plugin/abc/_magpie/service/")
+    expect(url.pathname).toBe("/_magpie/plugin/abc/_magpie/service/setup")
     expect(url.searchParams.get("t")).toBe(pageAuthToken("sk-page"))
     expect(url.searchParams.get("theme")).toBe("dark")
     expect(url.searchParams.get("lang")).toBe("en")
@@ -328,6 +357,8 @@ describe("host-served UI static safety", () => {
   test("ui/app.js authenticates every API call with the injected token and calls only local API paths", () => {
     expect(uiApp).toContain('"x-magpie-ssh-token": CFG.token')
     expect(uiApp).toContain('"x-magpie-lang": state.lang || "zh"')
+    // provider icons come from Magpie's own library through the declared read
+    expect(uiApp).toContain('magpie.read("providers:list")')
     // the page shows only key availability and rotation, never key text
     expect(uiApp).not.toContain("key.masked")
     expect(uiApp).not.toContain("key-mask")
@@ -345,12 +376,37 @@ describe("host-served UI static safety", () => {
   })
 
   test("sidebar icons exist for every exposed agent kind and bridge asset is present", () => {
-    for (const icon of ["claude", "codex", "opencode", "grok", "dsh"]) {
-      expect(fs.existsSync(path.join(ROOT, "assets", "icons", `${icon}.svg`))).toBe(true)
-      expect(fs.existsSync(path.join(UI, "icons", `${icon}.svg`))).toBe(true)
+    expect(fs.existsSync(path.join(ROOT, "assets"))).toBe(false)
+    expect(fs.existsSync(path.join(UI, "icons"))).toBe(false)
+    for (const marker of ["claude", "codex", "opencode", "grok", "dsh"]) {
+      expect(uiApp.includes(`${marker}:`) || uiApp.includes(`{ viewBox: "`)).toBe(true)
     }
     expect(fs.existsSync(path.join(UI, "bridge.js"))).toBe(true)
     expect(fs.existsSync(path.join(UI, "style.css"))).toBe(true)
     expect(fs.existsSync(path.join(UI, "icon.svg"))).toBe(true)
+    expect(fs.existsSync(path.join(UI, "setup.html"))).toBe(true)
+    expect(fs.existsSync(path.join(UI, "setup.js"))).toBe(true)
+    const setupJs = fs.readFileSync(path.join(UI, "setup.js"), "utf8")
+    expect(setupJs).toContain('api("api/setup/status")')
+    expect(setupJs.match(/\bfetch\s*\(/g)).toHaveLength(1)
+    expect(setupJs).not.toMatch(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|window\.open/)
+    for (const [raw] of setupJs.matchAll(/https?:\/\/[^\s"'`)]+/g)) expect(raw).toBe("http://192.168.1.10:3425")
+  })
+
+  test("model list carries Magpie's vendor knowledge and embedded maker logos", () => {
+    for (const icon of ["claude-color", "openai", "gemini-color", "deepseek-color", "xai", "qwen-color", "kimi", "zhipu-color", "minimax-color", "mistral-color", "mimocode", "stepfun"]) {
+      expect(uiApp.includes(`${icon}:`) || uiApp.includes(`"${icon}"`)).toBe(true)
+    }
+    expect(uiApp).toContain("data:image/svg+xml;base64,")
+    for (const marker of ["const MAKERS", "const BY_FAMILY", "function modelMaker", "function visGroups", "function popLay", "function relayoutOpenPopover", "const MONO_SVG", "const COLOR_SVG", "function pickerLay", "function renderPickerRail", "function pickerScore", "function renderSetupGuide", "api(\"api/ui-state\"", "api(\"api/setup/status\""]) {
+      expect(uiApp).toContain(marker)
+    }
+    expect(uiApp).not.toContain("ROUTING_PROVIDER")
+    expect(uiApp).not.toContain("api/providers")
+    expect(uiApp).toContain('data-by="maker"')
+    expect(uiApp).toContain('data-action="vis-by"')
+    expect(uiApp).toContain('data-action="pick-filter"')
+    expect(uiApp).toContain('data-action="toggle-favorite"')
+    expect(uiApp).toContain('class="picker-rail"')
   })
 })

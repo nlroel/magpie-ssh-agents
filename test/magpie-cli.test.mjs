@@ -1,15 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import fs from "node:fs"
-import os from "node:os"
-import path from "node:path"
 import {
   GATEWAY_KEY_NAME,
-  findPluginSpec,
   maskSecret,
   matchGatewayKeyRow,
   parseGatewayKeyList,
   parseNewSecret,
-  updatePluginOptions,
 } from "../lib/magpie-cli.mjs"
 
 describe("Magpie CLI helpers", () => {
@@ -35,52 +30,5 @@ describe("Magpie CLI helpers", () => {
     const rows = [{ id: "a", name: "x", masked: "sk-magpie-key-…345678" }]
     expect(matchGatewayKeyRow(rows, "sk-magpie-key-12345678")?.id).toBe("a")
     expect(matchGatewayKeyRow(rows, "sk-magpie-key-other999")).toBeNull()
-  })
-
-  test("finds the plugin entry in plugins.json by path or package name", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-cli-"))
-    try {
-      const root = path.join(dir, "ssh-agents")
-      fs.mkdirSync(root)
-      const file = path.join(dir, "plugins.json")
-      fs.writeFileSync(path.join(dir, "a.json"), "")
-      fs.writeFileSync(file, JSON.stringify({ plugins: [{ spec: "keep-me" }, { spec: root }] }))
-      expect(findPluginSpec(file, root, "magpie-ssh-agents")).toBe(root)
-      fs.writeFileSync(file, JSON.stringify({ plugins: [{ spec: "magpie-ssh-agents@latest" }] }))
-      expect(findPluginSpec(file, root, "magpie-ssh-agents")).toBe("magpie-ssh-agents@latest")
-      fs.writeFileSync(file, JSON.stringify({ plugins: [{ spec: "other" }] }))
-      expect(() => findPluginSpec(file, root, "magpie-ssh-agents")).toThrow(/plugins\.json/)
-      fs.writeFileSync(file, "{bad")
-      expect(() => findPluginSpec(file, root, "magpie-ssh-agents")).toThrow(/无法读取/)
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("updates only this plugin's options in plugins.json", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-cli-"))
-    try {
-      const file = path.join(dir, "plugins.json")
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          plugins: [
-            { spec: "other", options: { apiKey: "keep" } },
-            { spec: "mine@latest", options: { port: 3489 } },
-          ],
-        })
-      )
-      updatePluginOptions(file, "mine@latest", { pageKey: "abc" })
-      updatePluginOptions(file, "mine@latest", { port: undefined })
-      const doc = JSON.parse(fs.readFileSync(file, "utf8"))
-      expect(doc.plugins[0]).toEqual({ spec: "other", options: { apiKey: "keep" } })
-      expect(doc.plugins[1]).toEqual({ spec: "mine@latest", options: { pageKey: "abc" } })
-      if (process.platform !== "win32") {
-        expect(fs.statSync(file).mode & 0o777).toBe(0o600)
-      }
-      expect(() => updatePluginOptions(file, "missing", {})).toThrow(/插件条目/)
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
   })
 })

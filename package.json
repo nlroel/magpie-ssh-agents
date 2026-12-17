@@ -1,7 +1,7 @@
 {
   "name": "magpie-ssh-agents",
-  "version": "0.2.0",
-  "description": "Magpie page + agent plugin: auto-discover agents on SSH servers and expose them on Magpie's Agents page like WSL",
+  "version": "0.3.0",
+  "description": "Magpie page plugin: discover and manage coding agents on SSH servers from a Magpie Agents-style page",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -15,7 +15,6 @@
   "files": [
     "index.mjs",
     "lib",
-    "assets",
     "page",
     "ui",
     "README.md",
@@ -38,8 +37,8 @@
   "magpie": {
     "name": "SSH Agents",
     "summary": {
-      "en": "Auto-discover agents on SSH servers and expose them on Magpie's Agents page like WSL",
-      "zh": "自动发现 SSH 服务器上的 agent，并像 WSL 一样显示在 Magpie 的 Agents 页面"
+      "en": "Discover and manage coding agents on SSH servers from a Magpie Agents-style page",
+      "zh": "在仿 Magpie Agents 风格的页面中自动发现并管理 SSH 服务器上的 coding agent"
     },
     "page": {
       "title": "SSH Agents",
@@ -60,6 +59,8 @@
       "gatewayUrl": "",
       "probeIntervalMin": 30
     },
-    "permissions": []
+    "permissions": [
+      "providers:list"
+    ]
   }
 }

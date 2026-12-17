@@ -4,7 +4,8 @@
       title: "SSH Agents",
       connecting: "Connecting to SSH Agents…",
       remote: "Open this page from Magpie on the computer running the plugin (or use Magpie web there).",
-      needKey: "Waiting for SSH Agents to finish its automatic gateway key setup. If this persists, reopen this page or set gatewayKey in Plugins → SSH Agents → Options.",
+      initializing: "Initializing SSH Agents…",
+      needKey: "Could not initialize SSH Agents. Reopen this page; if it still fails, set gatewayKey in Plugins → SSH Agents → Options.",
       invalidPort: "Invalid SSH Agents service port.",
       failed: "Could not connect",
       fallback: "If the page does not open, copy this address into a browser on this computer:",
@@ -13,7 +14,8 @@
       title: "SSH 远端 Agent",
       connecting: "正在连接 SSH 远端 Agent…",
       remote: "请在运行插件的电脑上通过 Magpie 打开此页面。",
-      needKey: "正在等待 SSH Agents 自动配置网关密钥；如长时间未完成，请重新打开此页面，或在 Plugins → SSH Agents → Options 中手动设置 gatewayKey。",
+      initializing: "正在初始化 SSH Agents…",
+      needKey: "无法初始化 SSH Agents；请重新打开此页面，若仍失败，可在 Plugins → SSH Agents → Options 中手动设置 gatewayKey。",
       invalidPort: "SSH Agents 服务端口无效。",
       failed: "连接失败",
       fallback: "如果页面没有打开，请把下面的地址复制到本机浏览器：",
@@ -22,7 +24,8 @@
       title: "SSH 遠端 Agent",
       connecting: "正在連線到 SSH 遠端 Agent…",
       remote: "請在執行外掛的電腦上透過 Magpie 開啟此頁面。",
-      needKey: "正在等待 SSH Agents 自動設定閘道金鑰；若長時間未完成，請重新開啟此頁面，或在 Plugins → SSH Agents → Options 中手動設定 gatewayKey。",
+      initializing: "正在初始化 SSH Agents…",
+      needKey: "無法初始化 SSH Agents；請重新開啟此頁面，若仍失敗，可在 Plugins → SSH Agents → Options 中手動設定 gatewayKey。",
       invalidPort: "SSH Agents 服務連接埠無效。",
       failed: "連線失敗",
       fallback: "如果頁面沒有開啟，請將下列位址複製到本機瀏覽器：",
@@ -124,14 +127,36 @@
     return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, "0")).join("");
   }
 
+  function randomHex(bytes) {
+    const out = new Uint8Array(bytes);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(out);
+    else for (let i = 0; i < bytes; i++) out[i] = Math.floor(Math.random() * 256);
+    return [...out].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   return (async () => {
     const theme = await window.magpie?.ready;
     followLanguage(theme);
     window.magpie?.onTheme?.(followLanguage);
     const config = (await window.magpie?.options?.get?.()) || {};
-    const gatewayKey = String(config.pageKey || config.gatewayKey || "").trim();
-    if (!gatewayKey) {
-      status.textContent = text.needKey;
+    let capability = String(config.pageKey || config.gatewayKey || "").trim();
+    if (!capability) {
+      if (!window.magpie?.options?.set) {
+        status.textContent = text.needKey;
+        return;
+      }
+      status.textContent = text.initializing;
+      const pageKey = randomHex(24);
+      try {
+        await window.magpie.options.set({ ...config, pageKey });
+      } catch (error) {
+        status.textContent = `${text.failed}: ${String(error?.message || error)}`;
+        return;
+      }
+      // Saving options restarts the plugin host. Reload this Magpie-hosted
+      // page so Magpie starts the restarted host with the new options; the
+      // next run finds pageKey and goes on to the setup page.
+      location.reload();
       return;
     }
     const port = Number(config.port ?? 3489);
@@ -151,8 +176,10 @@
       service = `http://127.0.0.1:${port}/`;
       localFallback = service;
     }
-    const url = new URL(service, location.href);
-    url.searchParams.set("t", sha256Hex(`ssh-agents-page:${gatewayKey}`));
+    const serviceUrl = new URL(service, location.href);
+    const base = serviceUrl.href.endsWith("/") ? serviceUrl.href : serviceUrl.href + "/";
+    const url = new URL("setup", base);
+    url.searchParams.set("t", sha256Hex(`ssh-agents-page:${capability}`));
     if (theme) {
       url.searchParams.set("theme", theme.dark ? "dark" : "light");
       if (theme.lang) url.searchParams.set("lang", theme.lang);

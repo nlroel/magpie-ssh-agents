@@ -17,6 +17,13 @@ describe("backend message localization", () => {
       ["Codex 目前不由本插件管理（没有可恢复的备份）", "Codex is not managed by this plugin (no backup to restore)"],
       ["probe box: SSH 认证失败：Permission denied（请先在终端确认 ssh 可以免密登录该服务器）", "probe box: SSH authentication failed: Permission denied (confirm key-based ssh login in a terminal)"],
       ["codex-ssh: 模型 prov/x 不在本机 Magpie 模型列表里", "codex-ssh: Model prov/x is not in Magpie's model list"],
+      ["allowedModels 必须是数组或 null", "allowedModels must be an array or null"],
+      ["模型可见范围至少选择一个模型", "Select at least one model for the visibility list"],
+      ["模型 prov/x 不在该 Agent 允许的模型列表里", "Model prov/x is not in this agent's allowed model list"],
+      ["读取 codex 的模型列表失败：HTTP 500", "Could not read codex's model list: HTTP 500"],
+      ["magpie 命令超时", "magpie command timed out"],
+      ["无法读取 /tmp/plugins.json：bad", "Cannot read /tmp/plugins.json: bad"],
+      ["magpie gateway-key list 失败：boom", "magpie gateway-key list failed: boom"],
     ]
     for (const [zh, en] of samples) {
       expect(translateMessage(zh, "zh")).toBe(zh)

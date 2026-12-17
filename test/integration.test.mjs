@@ -556,7 +556,7 @@ describe("service and SSH agent management", () => {
     expect(res.data.error).toContain("Claude")
   }, 120000)
 
-  test("expose: discovered agents become Magpie agents automatically; mirror changes sync to the server", async () => {
+  test("expose: page-managed agents connect, sync settings, switch models and restore configs", async () => {
     const ex0 = await api("/api/exposed")
     expect(ex0.status).toBe(200)
     const kinds = ex0.data.exposed.map((e) => e.kind).sort()
@@ -569,25 +569,14 @@ describe("service and SSH agent management", () => {
     expect(codex.current).toBeNull()
     expect(codex.error).toBe("")
 
-    // generated package, mirror seeded from the remote config, registered in plugins.json
-    const dir = path.join(dataDir, "agents", "codex-ssh")
-    expect(fs.existsSync(path.join(dir, "agent.js"))).toBe(true)
-    expect(fs.existsSync(path.join(dir, "package.json"))).toBe(true)
-    const agentJs = fs.readFileSync(path.join(dir, "agent.js"), "utf8")
-    expect(agentJs).toContain('id: "codex-ssh"')
-    expect(agentJs).toContain('name: "Codex · SSH Test box"')
-    expect(agentJs).toContain('icon: "data:image/svg+xml;base64,')
-    expect(agentJs).toContain("mirror.json")
-    expect(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).magpie.agent).toBe("./agent.js")
-    const mirror = path.join(dir, "mirror.json")
-    expect(JSON.parse(fs.readFileSync(mirror, "utf8")).model).toBe("old/codex-model")
+    // no generated packages; plugins.json is left completely untouched
+    expect(fs.existsSync(path.join(dataDir, "agents"))).toBe(false)
     const pluginsDoc = JSON.parse(fs.readFileSync(path.join(cfgDir, "plugins.json"), "utf8"))
-    expect(pluginsDoc.plugins.some((p) => p.spec === "keep-me")).toBe(true)
-    expect(pluginsDoc.plugins.filter((p) => String(p.spec).startsWith(path.join(dataDir, "agents")))).toHaveLength(5)
+    expect(pluginsDoc.plugins.map((p) => p.spec)).toEqual(["keep-me", path.join(dataDir, "agents", "stale")])
     // discovery alone changes nothing on the server
     expect(readHome(".codex/config.toml")).toBe(ORIGINAL_CODEX)
 
-    // Magpie connects codex-ssh to a model: connect() keys + model written into the mirror
+    // connect codex through the page
     const settings = {
       approval_policy: "never",
       sandbox_mode: "read-only",
@@ -595,25 +584,12 @@ describe("service and SSH agent management", () => {
       hide_agent_reasoning: true,
       default_subagent_model: "prov/sub",
     }
-    fs.writeFileSync(
-      mirror,
-      JSON.stringify(
-        {
-          selectedModel: "prov/model-one",
-          gatewayUrl: "http://127.0.0.1:3425",
-          gatewayV1: "http://127.0.0.1:3425/v1",
-          gatewayKey: "magpie-codex-ssh",
-          model: "prov/model-one",
-          settings,
-        },
-        null,
-        2
-      )
-    )
-    await service.exposeTick({ force: true })
-    let ex = (await api("/api/exposed")).data.exposed.find((e) => e.kind === "codex")
-    expect(ex.current).toMatchObject({ serverId, connected: true, model: "prov/model-one" })
+    const conn = await api("/api/exposed/connect", { serverId, kind: "codex", model: "prov/model-one", settings })
+    expect(conn.status).toBe(200)
+    let ex = conn.data.exposed.find((e) => e.kind === "codex")
     expect(ex.error).toBe("")
+    expect(ex.current).toMatchObject({ serverId, connected: true, model: "prov/model-one" })
+    expect(ex.desired).toMatchObject({ connected: true, model: "prov/model-one", settings })
     let text = readHome(".codex/config.toml")
     expect(getTopLevelValue(text, "model")).toBe("prov/model-one")
     expect(getTopLevelValue(text, "model_provider")).toBe("magpie")
@@ -625,44 +601,95 @@ describe("service and SSH agent management", () => {
     expect(getTopLevelValue(text, "hide_agent_reasoning")).toBe("true")
     expect(tableEntries(text, "agents")).toEqual({ default_subagent_model: "prov/sub" })
     expect(text).toContain('[projects."/home/alice/code"]')
-    expect(readHome(".magpie-ssh-agents/state.json")).toContain("prov/model-one")
+    let manifest = JSON.parse(readHome(".magpie-ssh-agents/state.json"))
+    expect(manifest.agents.codex.model).toBe("prov/model-one")
+    expect(manifest.agents.codex.settings).toEqual(settings)
+    expect(readHome(manifest.agents.codex.files.find((f) => f.path === ".codex/config.toml").backup)).toBe(ORIGINAL_CODEX)
 
-    // switching the model in Magpie rewrites the mirror; the tick updates the remote
-    fs.writeFileSync(
-      mirror,
-      JSON.stringify({ selectedModel: "prov/model-two", gatewayKey: "magpie-codex-ssh", model: "prov/model-two", settings })
-    )
-    await service.exposeTick({ force: true })
+    // switching the model through the page updates the remote config and keeps the backup
+    const switched = await api("/api/exposed/connect", { serverId, kind: "codex", model: "prov/model-two" })
+    expect(switched.status).toBe(200)
     expect(getTopLevelValue(readHome(".codex/config.toml"), "model")).toBe("prov/model-two")
+    manifest = JSON.parse(readHome(".magpie-ssh-agents/state.json"))
+    expect(manifest.agents.codex.settings).toEqual(settings)
 
-    // changing a setting in the mirror also syncs to the remote config
-    fs.writeFileSync(
-      mirror,
-      JSON.stringify({
-        selectedModel: "prov/model-two",
-        gatewayKey: "magpie-codex-ssh",
-        model: "prov/model-two",
-        settings: { ...settings, sandbox_mode: "workspace-write", hide_agent_reasoning: false },
-      })
-    )
-    await service.exposeTick({ force: true })
-    expect(getTopLevelValue(readHome(".codex/config.toml"), "sandbox_mode")).toBe("workspace-write")
-    expect(getTopLevelValue(readHome(".codex/config.toml"), "hide_agent_reasoning")).toBe("false")
+    // changing and clearing settings rewrites only the keys concerned
+    const upd = await api("/api/exposed/settings", {
+      serverId,
+      kind: "codex",
+      allowedModels: ["prov/model-two"],
+      settings: { ...settings, sandbox_mode: "workspace-write", hide_agent_reasoning: false, approval_policy: undefined },
+    })
+    expect(upd.status).toBe(200)
+    text = readHome(".codex/config.toml")
+    expect(getTopLevelValue(text, "sandbox_mode")).toBe("workspace-write")
+    expect(getTopLevelValue(text, "hide_agent_reasoning")).toBe("false")
+    expect(getTopLevelValue(text, "approval_policy")).toBe("")
+    expect(JSON.parse(readHome(".codex/magpie-models.json")).models.map((m) => m.slug)).toEqual(["prov/model-two"])
+    ex = upd.data.exposed.find((e) => e.kind === "codex")
+    expect(ex.desired.allowedModels).toEqual(["prov/model-two"])
 
-    // disconnecting in Magpie restores the mirror (no gatewayKey); the remote config is restored
-    fs.writeFileSync(mirror, JSON.stringify({ model: "old/codex-model" }, null, 2))
-    await service.exposeTick({ force: true })
-    ex = (await api("/api/exposed")).data.exposed.find((e) => e.kind === "codex")
+    // disconnecting restores the original config and removes the generated catalog
+    const off = await api("/api/exposed/disconnect", { serverId, kind: "codex" })
+    expect(off.status).toBe(200)
+    ex = off.data.exposed.find((e) => e.kind === "codex")
     expect(ex.current).toMatchObject({ serverId, connected: false })
+    expect(ex.error).toBe("")
     expect(readHome(".codex/config.toml")).toBe(ORIGINAL_CODEX)
     expect(existsHome(".codex/magpie-models.json")).toBe(false)
 
-    // removing the server removes exposures, generated packages and plugin entries
+    // Claude settings follow Magpie's own fields and restore cleanly
+    const claudeConn = await api("/api/exposed/connect", {
+      serverId,
+      kind: "claude",
+      model: "prov/model-one",
+      settings: { effort: "high", permission_mode: "plan", opus: "prov/model-two" },
+    })
+    expect(claudeConn.status).toBe(200)
+    let claudeDoc = JSON.parse(readHome(".claude/settings.json"))
+    expect(claudeDoc.effortLevel).toBe("high")
+    expect(claudeDoc.permissions).toEqual({ allow: ["Bash(git:*)"], defaultMode: "plan" })
+    expect(claudeDoc.env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("prov/model-two")
+    expect(claudeDoc.env.FOO).toBe("1")
+    const claudeOff = await api("/api/exposed/disconnect", { serverId, kind: "claude" })
+    expect(claudeOff.status).toBe(200)
+    expect(readHome(".claude/settings.json")).toBe(ORIGINAL_CLAUDE_SETTINGS)
+
+    // OpenCode small model + protocol, and Grok effort + all model tables
+    const ocConn = await api("/api/exposed/connect", {
+      serverId,
+      kind: "opencode",
+      model: "prov/model-one",
+      settings: { small_model: "prov/model-two", protocol: "openai-responses" },
+    })
+    expect(ocConn.status).toBe(200)
+    const ocDoc = JSON.parse(readHome(".config/opencode/opencode.jsonc"))
+    expect(ocDoc.small_model).toBe("magpie/prov/model-two")
+    expect(ocDoc.provider.magpie.npm).toBe("@ai-sdk/openai")
+    expect((await api("/api/exposed/disconnect", { serverId, kind: "opencode" })).status).toBe(200)
+    expect(readHome(".config/opencode/opencode.jsonc")).toBe(ORIGINAL_OPENCODE_JSONC)
+
+    const grokConn = await api("/api/exposed/connect", {
+      serverId,
+      kind: "grok",
+      model: "prov/model-one",
+      settings: { effort: "high" },
+    })
+    expect(grokConn.status).toBe(200)
+    const grokText = readHome(".grok/config.toml")
+    expect(tableEntries(grokText, "models").default).toBe("magpie/prov/model-one")
+    expect(tableEntries(grokText, "models").default_reasoning_effort).toBe("high")
+    expect(tableEntries(grokText, "features").campaigns).toBe("false")
+    expect(tableEntries(grokText, 'model."magpie/prov/model-one"').model).toBe("prov/model-one")
+    expect(tableEntries(grokText, 'model."magpie/prov/model-two"').model).toBe("prov/model-two")
+    expect((await api("/api/exposed/disconnect", { serverId, kind: "grok" })).status).toBe(200)
+    expect(readHome(".grok/config.toml")).toBe(ORIGINAL_GROK)
+
+    // removing the server removes exposures and leaves plugins.json alone
     const cleared = await api("/api/servers", { servers: [] })
     expect(cleared.status).toBe(200)
     expect(cleared.data.exposed).toEqual([])
-    expect(fs.existsSync(dir)).toBe(false)
     const after = JSON.parse(fs.readFileSync(path.join(cfgDir, "plugins.json"), "utf8"))
-    expect(after.plugins.map((p) => p.spec)).toEqual(["keep-me"])
+    expect(after.plugins.map((p) => p.spec)).toEqual(["keep-me", path.join(dataDir, "agents", "stale")])
   }, 120000)
 })
