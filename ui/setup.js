@@ -323,7 +323,7 @@
     const canImport = importable.length > 0
     if (!done || state.formOpen) {
       const f = state.form
-      body += `<form id="setup-server-form" class="setup-form" autocomplete="off">
+      body += `<div id="setup-server-form" class="setup-form" autocomplete="off">
         <div class="setup-form-grid">
           <label class="setup-field"><span>${esc(t("name"))}</span><input data-sf="name" value="${esc(f.name)}" placeholder="${esc(t("namePh"))}"></label>
           <label class="setup-field"><span>${esc(t("host"))}</span><input data-sf="host" value="${esc(f.host)}" placeholder="${esc(t("hostPh"))}" required></label>
@@ -336,8 +336,8 @@
           .map((h) => `<button type="button" class="guide-agent" data-import-host="${esc(h.alias)}" title="${esc(`${h.user ? h.user + "@" : ""}${h.hostname}${h.port ? ":" + h.port : ""}`)}"><span class="dot"></span><span>${esc(h.alias)}</span></button>`)
           .join("")}</div></div>` : ""}
         ${state.formError ? `<div class="setup-error">${esc(state.formError)}</div>` : ""}
-        <div class="guide-acts"><button type="submit" class="tool-btn primary" ${state.formBusy ? "disabled" : ""}>${state.formBusy ? `<span class="spin"></span><span>${esc(t("addingServer"))}</span>` : `${svg("plus")}<span>${esc(t("addServer"))}</span>`}</button></div>
-      </form>`
+        <div class="guide-acts"><button type="button" class="tool-btn primary" data-action="add-server" ${state.formBusy ? "disabled" : ""}>${state.formBusy ? `<span class="spin"></span><span>${esc(t("addingServer"))}</span>` : `${svg("plus")}<span>${esc(t("addServer"))}</span>`}</button></div>
+      </div>`
     }
     if (done && !state.formOpen) {
       body += `<div class="guide-acts"><button type="button" class="tool-btn" data-action="toggle-add-server">${svg("plus")}<span>${esc(t("addAnother"))}</span></button></div>`
@@ -425,6 +425,10 @@
 
   async function addServer() {
     if (state.formBusy) return
+    const formEl = document.getElementById("setup-server-form")
+    if (formEl) {
+      for (const input of formEl.querySelectorAll("[data-sf]")) state.form[input.dataset.sf] = input.value
+    }
     const f = { ...state.form }
     if (!String(f.host || "").trim()) {
       state.formError = t("needHost")
@@ -514,6 +518,7 @@
     if (!el) return
     const action = el.dataset.action
     if (action === "reload") return init()
+    if (action === "add-server") return addServer()
     if (action === "ensure-key") return ensureKey()
     if (action === "toggle-add-server") {
       state.formOpen = !state.formOpen
@@ -557,8 +562,9 @@
     if (key) state.form[key] = e.target.value
   })
 
-  document.addEventListener("submit", (e) => {
-    if (e.target?.id === "setup-server-form") {
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return
+    if (e.target?.dataset?.sf) {
       e.preventDefault()
       addServer()
     }

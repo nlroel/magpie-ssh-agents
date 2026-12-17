@@ -390,6 +390,11 @@ describe("host-served UI static safety", () => {
     expect(setupJs).toContain('api("api/setup/status")')
     expect(setupJs.match(/\bfetch\s*\(/g)).toHaveLength(1)
     expect(setupJs).not.toMatch(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|window\.open/)
+    // Magpie hosts plugin pages in an iframe without allow-forms: the setup
+    // page must not depend on native form submission to add a server.
+    expect(setupJs).toContain('data-action="add-server"')
+    expect(setupJs).not.toContain('type="submit"')
+    expect(setupJs).not.toMatch(/<form\b/)
     for (const [raw] of setupJs.matchAll(/https?:\/\/[^\s"'`)]+/g)) expect(raw).toBe("http://192.168.1.10:3425")
   })
 
