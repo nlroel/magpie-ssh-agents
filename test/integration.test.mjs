@@ -263,6 +263,7 @@ beforeAll(async () => {
         return { agent, model, files: genFiles(agent, gateway, key, model) }
       },
       listModels: async () => ({ at: Date.now(), models: MODELS, error: "" }),
+      listAgentModels: async () => ({ at: Date.now(), models: MODELS, error: "" }),
     }
   )
   http = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (req) => service.handle(req) })
@@ -438,6 +439,19 @@ describe("service and SSH agent management", () => {
     expect(retried.status).toBe(200)
     expect(getTopLevelValue(readHome(".codex/config.toml"), "model")).toBe("old/codex-model")
     // restore the fixture for the tests after this one
+    writeHome(".codex/config.toml", ORIGINAL_CODEX)
+  }, 120000)
+
+  test("disconnect keeps a plugin-created Codex model catalog if the restored config still references it", async () => {
+    expect((await api("/api/connect", { serverId, agent: "codex", model: "prov/model-one" })).status).toBe(200)
+    const manifest = JSON.parse(readHome(".magpie-ssh-agents/state.json"))
+    const rec = manifest.agents.codex.files.find((f) => f.path === ".codex/config.toml")
+    writeHome(rec.backup, `${ORIGINAL_CODEX}\nmodel_catalog_json = "magpie-models.json"\n`)
+    const off = await api("/api/disconnect", { serverId, agent: "codex" })
+    expect(off.status).toBe(200)
+    expect(existsHome(".codex/magpie-models.json")).toBe(true)
+    // clean up the modified fixture for the tests after this one
+    fs.rmSync(path.join(homeDir, ".codex/magpie-models.json"), { force: true })
     writeHome(".codex/config.toml", ORIGINAL_CODEX)
   }, 120000)
 

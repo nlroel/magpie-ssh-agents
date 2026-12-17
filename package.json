@@ -57,7 +57,8 @@
     "options": {
       "port": 3489,
       "gatewayKey": "",
-      "gatewayUrl": ""
+      "gatewayUrl": "",
+      "probeIntervalMin": 30
     },
     "permissions": []
   }

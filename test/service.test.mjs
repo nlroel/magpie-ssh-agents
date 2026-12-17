@@ -165,6 +165,7 @@ beforeAll(() => {
         listModelsCalls.push(opts)
         return { at: 123, models: MODELS, error: "" }
       },
+      listAgentModels: async (agentId) => ({ at: 123, models: MODELS, error: "", agentId }),
       requestAgentConfig: async ({ agent, model, gateway, key }) => {
         agentConfigCalls++
         if (agent !== "codex") return { agent, model, files: [] }
@@ -470,11 +471,33 @@ describe("service HTTP surface", () => {
     expect(codexExposed.error).toContain("不在本机 Magpie 模型列表里")
     expect(codexExposed.current).toBeNull()
     fs.writeFileSync(mirrorFile, JSON.stringify({ selectedModel: "prov/m1", gatewayKey: "k", model: "prov/m1" }))
+    transportCalls = 0
     await service.exposeTick({ force: true })
     codexExposed = (await api("/api/exposed")).data.exposed.find((e) => e.id === "codex-ssh")
     expect(codexExposed.error).toBe("")
     expect(codexExposed.current).toMatchObject({ serverId: server.id, connected: true, model: "prov/m1" })
     expect(agentConfigCalls).toBe(1)
+    expect(transportCalls).toBe(2) // readRemote + writeRemote; no extra post-write probe
+    // a changed Magpie model catalog rewrites connected agent configs too
+    MODELS.push({
+      id: "prov/new-model",
+      label: "New Model",
+      name: "New Model",
+      provider: "prov",
+      context: 0,
+      maxOutput: 0,
+      reasoning: false,
+      reasoningLevels: [],
+      nativeEndpoints: [],
+      type: "model",
+    })
+    try {
+      await service.exposeTick({ force: true })
+      expect(agentConfigCalls).toBe(2)
+    } finally {
+      MODELS.pop()
+      await service.exposeTick({ force: true })
+    }
     // disconnecting restores the disconnected state (the stub remote has no manifest to restore)
     fs.writeFileSync(mirrorFile, JSON.stringify({ model: "old/codex-model" }))
     await service.exposeTick({ force: true })

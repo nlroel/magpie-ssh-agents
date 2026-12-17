@@ -6,7 +6,8 @@ import { mergeClaude, mergeCodex, mergeGrok, mergeOpencode, summarizeAgent, pars
 import { normalizeServer } from "../lib/store.mjs"
 import { originOf, sameOrigin } from "../lib/gateway.mjs"
 import { b64Lines, buildProbeScript, buildReadScript, expandHome, parseReport, probeRemote, readRemote, shellQuote } from "../lib/remote.mjs"
-import { connectAgent, disconnectAgent, summarizeProbe } from "../lib/actions.mjs"
+import { connectAgent, disconnectAgent, summarizeProbe, keepReferencedModelCatalog } from "../lib/actions.mjs"
+import { filterGeneratedFiles } from "../lib/agent-models.mjs"
 import {
   EXPOSE_KINDS,
   assignAgentId,
@@ -770,6 +771,48 @@ describe("expose helpers", () => {
     const a = iconDataUrl("claude")
     expect(iconDataUrl("claude")).toBe(a)
     expect(a).toMatch(/^data:image\/svg\+xml;base64,/)
+  })
+})
+
+describe("agent-specific model filtering and disconnect catalog safety", () => {
+  test("filters Codex, Claude and OpenCode generated model lists to the agent's visible models", () => {
+    const files = [
+      {
+        path: ".codex/magpie-models.json",
+        content: JSON.stringify({ models: [{ slug: "prov/a" }, { slug: "prov/b" }] }),
+      },
+      {
+        path: ".claude/settings.json",
+        content: JSON.stringify({
+          model: "prov/a[1m]",
+          modelPicker: { options: [{ model: "prov/a[1m]" }, { model: "prov/b" }] },
+        }),
+      },
+      {
+        path: ".config/opencode/opencode.json",
+        content: JSON.stringify({ model: "magpie/prov/a", provider: { magpie: { models: { "prov/a": {}, "prov/b": {} } } } }),
+      },
+    ]
+    const filtered = filterGeneratedFiles(files, ["prov/a"])
+    expect(JSON.parse(filtered[0].content).models).toEqual([{ slug: "prov/a" }])
+    expect(JSON.parse(filtered[1].content).modelPicker.options).toEqual([{ model: "prov/a[1m]" }])
+    expect(Object.keys(JSON.parse(filtered[2].content).provider.magpie.models)).toEqual(["prov/a"])
+    // unchanged when every generated model is visible, and when no list is given
+    const all = filterGeneratedFiles(files, ["prov/a", "prov/b"])
+    expect(all[0].content).toBe(files[0].content)
+    expect(filterGeneratedFiles(files, null)).toBe(files)
+  })
+
+  test("keeps a plugin-created model catalog when the restored Codex config references it", () => {
+    const finalContents = new Map([
+      [".codex/config.toml", 'model = "x"\nmodel_catalog_json = "/home/alice/.codex/magpie-models.json"\n'],
+    ])
+    const deletes = [".codex/magpie-models.json"]
+    expect(keepReferencedModelCatalog(finalContents, deletes)).toEqual([])
+    const deletes2 = [".codex/magpie-models.json"]
+    expect(keepReferencedModelCatalog(new Map([[".codex/config.toml", 'model = "x"\n']]), deletes2)).toEqual([
+      ".codex/magpie-models.json",
+    ])
   })
 })
 
