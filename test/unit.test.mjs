@@ -127,6 +127,11 @@ describe("jsonc", () => {
     expect(doc.url).toBe("http://example.com/*not-a-comment*/")
     expect(doc.list).toEqual([1, 2])
   })
+
+  test("strips a leading UTF-8 BOM", () => {
+    const doc = parseJsonc("\uFEFF{ \"model\": \"x\", }")
+    expect(doc.model).toBe("x")
+  })
 })
 
 describe("ssh config parser", () => {
@@ -1021,7 +1026,7 @@ describe("remote scripts, report parser and transport errors", () => {
       `KV host ${b64("box")}`,
       `KV os ${b64("Test OS")}`,
       `KV kernel ${b64("Linux 6")}`,
-      `KV curl ${b64("1")}`,
+      `KV httpcli ${b64("1")}`,
       `BIN codex ${b64("/usr/bin/codex")}`,
       "FILE .magpie-ssh-agents/state.json 1",
       ...wrap(state).split("\n"),

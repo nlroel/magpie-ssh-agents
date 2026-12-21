@@ -22,7 +22,7 @@ function probeOutput() {
     `KV host ${b64("fake-box")}`,
     `KV os ${b64("Test OS")}`,
     `KV kernel ${b64("Linux 6")}`,
-    `KV curl ${b64("1")}`,
+    `KV httpcli ${b64("1")}`,
   ]
   for (const bin of ["claude", "codex", "opencode", "grok", "dsh"]) {
     lines.push(`BIN ${bin} ${b64(bin === "codex" ? "/usr/local/bin/codex" : "")}`)
