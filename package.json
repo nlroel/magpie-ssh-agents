@@ -1,6 +1,6 @@
 {
   "name": "magpie-ssh-agents",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Magpie page plugin: discover and manage coding agents on SSH servers from a Magpie Agents-style page",
   "type": "module",
   "license": "MIT",
