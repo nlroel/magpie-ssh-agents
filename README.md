@@ -93,6 +93,8 @@ magpie plugin add .
 - The UI HTML (which embeds the API token) is served only to a page capability derived from `pageKey` (or a legacy `gatewayKey` option); an unauthenticated `GET /` or `/setup` gets 401. CSP has no `uiOrigin` widening and sets `frame-ancestors` to Magpie/loopback origins.
 - Provider icons come from Magpie's `providers:list` page read; agent/maker icons are embedded inline from Magpie's icon set. No icons are fetched from the network.
 - Remote argv never carries the gateway key; key-bearing files are `0600`; atomic remote writes and unmerge-on-disconnect preserve user changes.
+- SSH runs with `BatchMode=yes` and `StrictHostKeyChecking=accept-new`: the first connection to a server trusts its host key without asking, while a later host-key change is refused. Add the host to `~/.ssh/known_hosts` beforehand if you want its first key checked manually.
+- The gateway key is only written to a gateway address you configured or explicitly confirmed (plugin option, server setting, or Get started step 3). Autodetected candidates are suggestions for confirmation and are never used for Connect on their own. The plugin only rotates its own named key “SSH Agents”; a `gatewayKey` option pointing at another key is left untouched and a dedicated key is created instead.
 
 ### Limitations
 
@@ -175,6 +177,8 @@ magpie plugin add .
 - 包含 API token 的 UI HTML 只对由 `pageKey`（或旧 `gatewayKey` 选项）派生的页面能力令牌开放；未认证的 `GET /` 与 `/setup` 返回 401。CSP 不允许 `uiOrigin` 扩大范围，并带 `frame-ancestors` 限制。
 - 供应商图标来自 Magpie 的 `providers:list` 页面读取；Agent 与厂商标识内联自 Magpie 图标集；不从网络拉取图标。
 - 远端命令行中不会出现网关密钥；含密钥文件 `0600`；远端写入原子化，断开时 unmerge 保留用户改动。
+- SSH 使用 `BatchMode=yes` 与 `StrictHostKeyChecking=accept-new`：首次连接会直接信任服务器主机指纹而不询问，之后指纹变化会被拒绝。如需首次连接前人工核对，请先把服务器加入 `~/.ssh/known_hosts`。
+- 网关密钥只会写入你在插件选项、服务器设置或快速上手第 3 步中配置/确认过的地址；自动探测到的候选地址只用于提示确认，不会单独用于连接。插件只轮换自己创建的具名密钥 “SSH Agents”；如果 `gatewayKey` 选项填的是其它密钥，插件不会轮换它，而是另外创建专用密钥。
 
 ### 限制
 

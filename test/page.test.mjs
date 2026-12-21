@@ -15,7 +15,7 @@ const uiHtml = fs.readFileSync(path.join(UI, "index.html"), "utf8")
 const uiApp = fs.readFileSync(path.join(UI, "app.js"), "utf8")
 const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8")
 
-function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agents/page/index.html", hostname } = {}) {
+function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agents/page/index.html", hostname, crypto: cryptoImpl } = {}) {
   const els = {
     title: { textContent: "" },
     status: { textContent: "" },
@@ -56,6 +56,7 @@ function runBoot({ magpie, href = "http://127.0.0.1:3489/_magpie/plugin/ssh-agen
     },
   }
   sandbox.window = sandbox
+  if (cryptoImpl !== null) sandbox.crypto = cryptoImpl ?? globalThis.crypto
   if (magpie !== undefined) {
     sandbox.magpie = magpie
     sandbox.window.magpie = magpie
@@ -139,6 +140,7 @@ describe("page package metadata and PR page rules", () => {
     expect(readme).toContain("magpie plugin add .")
     expect(readme).toContain("gatewayKey")
     expect(readme).toContain("THIRD_PARTY_NOTICES.md")
+    expect(readme).toContain("StrictHostKeyChecking=accept-new")
     expect(readme).toMatch(/What it reads and writes/)
     expect(readme).not.toContain("�")
   })
@@ -214,6 +216,29 @@ describe("page package metadata and PR page rules", () => {
     expect(saved.pageKey).toMatch(/^[a-f0-9]{48}$/)
     expect(ctx.reloads).toBe(1)
     expect(ctx.replaced).toEqual([])
+  })
+
+  test("launcher refuses to generate a pageKey without crypto.getRandomValues", async () => {
+    expect(bootSrc).not.toContain("Math.random")
+    let saved = null
+    const ctx = runBoot({
+      crypto: null,
+      magpie: {
+        ready: Promise.resolve({ dark: false, lang: "en" }),
+        options: {
+          get: async () => ({ port: 3489 }),
+          set: async (opts) => {
+            saved = opts
+            return opts
+          },
+        },
+      },
+    })
+    await ctx.flush()
+    expect(saved).toBeNull()
+    expect(ctx.reloads).toBe(0)
+    expect(ctx.replaced).toEqual([])
+    expect(ctx.els.status.textContent).toContain("crypto.getRandomValues is unavailable")
   })
 
   test("launcher defaults to 127.0.0.1:3489 with a page capability derived from gatewayKey", async () => {
@@ -362,6 +387,11 @@ describe("host-served UI static safety", () => {
     // the page shows only key availability and rotation, never key text
     expect(uiApp).not.toContain("key.masked")
     expect(uiApp).not.toContain("key-mask")
+    // key controls name the dedicated key in confirmations and never offer to
+    // rotate an arbitrary user-configured key
+    expect(uiApp).toContain("keyConfirmRotateName")
+    expect(uiApp).toContain("keyConfirmCreateName")
+    expect(uiApp).toContain("keyRotateDedicated")
     expect(uiApp.match(/\bfetch\s*\(/g)).toHaveLength(1)
     expect(uiApp).not.toMatch(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts/)
     expect(uiApp).not.toMatch(/window\.open/)

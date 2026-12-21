@@ -1196,7 +1196,7 @@ describe("action summaries and preconditions", () => {
     await expect(disconnectAgent(transport, {}, { agentId: "unknown" })).rejects.toThrow(/不支持的 agent/)
   })
 
-  test("connectAgent only writes the key for an explicit or identified Magpie gateway", async () => {
+  test("connectAgent only writes the key for a configured or confirmed gateway", async () => {
     const b64 = (s) => Buffer.from(String(s), "utf8").toString("base64")
     const reportFor = (url, flag) => ["PROTO 1", "GW_BEGIN", `GW ${b64(url)} ${b64("401")} ${flag}`, "GW_END", "END"].join("\n")
     const transportFor = (url, flag) => ({
@@ -1216,13 +1216,18 @@ describe("action summaries and preconditions", () => {
       { agentId: "grok", modelId: "prov/m1" }
     )
     expect(explicit.gatewayUrl).toBe("http://10.0.0.5:3425")
-    // An autodetected candidate needs to identify itself as Magpie.
-    const identified = await connectAgent(
-      transportFor("http://10.0.0.5:3425", 1),
-      base,
+    // An autodetected candidate is only a suggestion: even when it claims to
+    // be Magpie, the key is not written until the user confirms the address.
+    await expect(
+      connectAgent(transportFor("http://10.0.0.5:3425", 1), base, { agentId: "grok", modelId: "prov/m1" })
+    ).rejects.toThrow(/未确认本机 Magpie 网关地址.*http:\/\/10\.0\.0\.5:3425/)
+    // A gateway configured in plugin options counts as explicit too.
+    const fromOption = await connectAgent(
+      transportFor("http://10.0.0.5:3425", 0),
+      { ...base, gatewayUrl: "http://10.0.0.5:3425" },
       { agentId: "grok", modelId: "prov/m1" }
     )
-    expect(identified.gatewayUrl).toBe("http://10.0.0.5:3425")
+    expect(fromOption.gatewayUrl).toBe("http://10.0.0.5:3425")
   })
 
   test("connectAgent explains unreachable gateway errors", async () => {

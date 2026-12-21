@@ -36,11 +36,14 @@
       keyReady: "密钥可用",
       keyMissing: "缺少密钥",
       keyRotate: "轮换密钥",
+      keyRotateDedicated: "轮换专用密钥",
       keyCreate: "创建密钥",
-      keyConfirmRotate: "确认轮换？",
+      keyCreateDedicated: "创建专用密钥",
+      keyConfirmRotateName: "确认轮换 “{name}”？",
+      keyConfirmCreateName: "确认创建 “{name}”？",
       keyRotating: "轮换中…",
-      keyRotated: "网关密钥已轮换，已连接的 agent 会自动同步新密钥",
-      keyCreated: "已创建网关密钥",
+      keyRotated: "已轮换密钥 “{name}”，已连接的 agent 会自动同步新密钥",
+      keyCreated: "已创建网关密钥 “{name}”",
       activityProbe: "探测 {name}：{agents}",
       activityNoAgents: "未发现 agent",
       activityProbeFailed: "探测 {name} 失败：{msg}",
@@ -76,7 +79,7 @@
       probeFailed: "无法探测服务器",
       probeHints: "请检查：",
       hintSsh: "在终端里执行 ssh {host} 能免密登录；",
-      hintKnown: "首次连接需要先在终端 ssh 一次确认主机指纹；",
+      hintKnown: "首次连接会自动信任服务器主机指纹（StrictHostKeyChecking=accept-new）；如指纹变化被拒绝，请先在终端 ssh 一次并更新 known_hosts；",
       hintTools: "服务器上有 sh 与 base64（常见 Linux / macOS 自带）。",
       gatewayOk: "服务器可访问本机 Magpie 网关：{url}",
       gatewayNone: "服务器无法访问本机 Magpie 网关（已尝试：{tried}）。",
@@ -241,11 +244,14 @@
       keyReady: "key ready",
       keyMissing: "no key",
       keyRotate: "Rotate key",
+      keyRotateDedicated: "Rotate dedicated key",
       keyCreate: "Create key",
-      keyConfirmRotate: "Confirm rotate?",
+      keyCreateDedicated: "Create dedicated key",
+      keyConfirmRotateName: "Rotate “{name}”?",
+      keyConfirmCreateName: "Create “{name}”?",
       keyRotating: "Rotating…",
-      keyRotated: "Gateway key rotated; connected agents will sync the new key",
-      keyCreated: "Gateway key created",
+      keyRotated: "Gateway key “{name}” rotated; connected agents will sync the new key",
+      keyCreated: "Gateway key “{name}” created",
       activityProbe: "Probed {name}: {agents}",
       activityNoAgents: "no agents found",
       activityProbeFailed: "Probe {name} failed: {msg}",
@@ -281,7 +287,7 @@
       probeFailed: "Could not probe the server",
       probeHints: "Check that:",
       hintSsh: "`ssh {host}` works without a password in a terminal;",
-      hintKnown: "run ssh once in a terminal to confirm the host key;",
+      hintKnown: "the first connection trusts the server's host key automatically (StrictHostKeyChecking=accept-new); if a changed key is refused, run ssh once in a terminal to update known_hosts;",
       hintTools: "the server has sh and base64 (standard on Linux and macOS).",
       gatewayOk: "The server can reach this Magpie gateway: {url}",
       gatewayNone: "The server cannot reach this Magpie gateway (tried: {tried}).",
@@ -863,7 +869,9 @@
     render()
     try {
       const res = await api("api/gateway-key/rotate", { method: "POST", body: {} })
-      state.gatewayKey = res
+      const performed = res.action || (res.created ? "create" : "rotate")
+      const targetName = res.targetName || res.name || ""
+      state.gatewayKey = { ...res, action: "rotate", managed: true, name: res.name || targetName, targetName }
       if (state.gateway) state.gateway.hasKey = !!res.configured
       if (res.pageToken) {
         const url = new URL(location.href)
@@ -871,7 +879,7 @@
         history.replaceState(null, "", url.href)
       }
       await refreshSetup()
-      const text = res.created ? t("keyCreated") : t("keyRotated")
+      const text = performed === "create" ? t("keyCreated", { name: targetName }) : t("keyRotated", { name: targetName })
       addActivity(text, "info", false)
       toast("ok", text)
     } catch (e) {
@@ -2767,11 +2775,25 @@
     const hasKey = !!gw.hasKey
     const armed = state.armed.key === "rotate-key"
     const busy = !!state.busy.key
-    const rotateTitle = armed ? t("keyConfirmRotate") : hasKey ? t("keyRotate") : t("keyCreate")
+    const targetName = key.targetName || "SSH Agents"
+    const willRotate = hasKey && key.action === "rotate"
+    const idle = !hasKey
+      ? t("keyCreate")
+      : willRotate
+        ? key.managed
+          ? t("keyRotate")
+          : t("keyRotateDedicated")
+        : t("keyCreateDedicated")
+    const label = armed
+      ? willRotate
+        ? t("keyConfirmRotateName", { name: targetName })
+        : t("keyConfirmCreateName", { name: targetName })
+      : idle
+    const pillText = `${hasKey ? t("keyReady") : t("keyMissing")}${hasKey && key.name ? ` · ${key.name}` : ""}`
     return `<div class="profiles-gw">
-      <span class="key-pill ${hasKey ? "ok" : "err"}" title="${esc(key.cliError || "")}"><i class="key-dot"></i>${esc(hasKey ? t("keyReady") : t("keyMissing"))}</span>
+      <span class="key-pill ${hasKey ? "ok" : "err"}" title="${esc(key.cliError || (hasKey ? key.name || "" : ""))}"><i class="key-dot"></i>${esc(pillText)}</span>
       <span class="bar-sep" aria-hidden="true"></span>
-      <button type="button" class="tool-btn gw-rotate${armed ? " danger armed" : ""}" data-action="rotate-key" ${busy ? "disabled" : ""} title="${esc(rotateTitle)}">${busy ? `<span class="spin"></span><span>${esc(t("keyRotating"))}</span>` : `${uiSvg("rotateKey")}<span>${esc(armed ? t("keyConfirmRotate") : hasKey ? t("keyRotate") : t("keyCreate"))}</span>`}</button>
+      <button type="button" class="tool-btn gw-rotate${armed ? " danger armed" : ""}" data-action="rotate-key" ${busy ? "disabled" : ""} title="${esc(label)}">${busy ? `<span class="spin"></span><span>${esc(t("keyRotating"))}</span>` : `${uiSvg("rotateKey")}<span>${esc(label)}</span>`}</button>
     </div>`
   }
 

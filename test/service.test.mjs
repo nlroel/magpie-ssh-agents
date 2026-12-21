@@ -341,6 +341,9 @@ describe("service HTTP surface", () => {
       id: gatewayKeyId,
       name: "SSH Agents",
       state: "enabled",
+      managed: true,
+      action: "rotate",
+      targetName: "SSH Agents",
     })
     expect(info.data.masked).toContain("…")
     expect(info.data.masked).not.toBe("sk-opt")
@@ -348,7 +351,17 @@ describe("service HTTP surface", () => {
     const rotated = await api("/api/gateway-key/rotate", {})
     expect(rotated.status).toBe(200)
     // the page capability stays stable across rotation; plugins.json is untouched
-    expect(rotated.data).toMatchObject({ ok: true, created: false, configured: true, pageToken: pageAuthToken("sk-opt") })
+    expect(rotated.data).toMatchObject({
+      ok: true,
+      created: false,
+      rotated: true,
+      action: "rotate",
+      managed: true,
+      name: "SSH Agents",
+      targetName: "SSH Agents",
+      configured: true,
+      pageToken: pageAuthToken("sk-opt"),
+    })
     expect(cliCalls.some((c) => c[0] === "gateway-key" && c[1] === "rotate" && c[2] === gatewayKeyId)).toBe(true)
     expect(cliCalls.some((c) => c[0] === "plugin" && c[1] === "options")).toBe(false)
     expect((await fetch(`${baseUrl}/?t=${rotated.data.pageToken}`)).status).toBe(200)
@@ -361,7 +374,174 @@ describe("service HTTP surface", () => {
     }
     expect((await api("/api/bootstrap")).data.gateway.hasKey).toBe(true)
     const after = await api("/api/gateway-key")
-    expect(after.data).toMatchObject({ configured: true, keySource: "stored", listed: true })
+    expect(after.data).toMatchObject({
+      configured: true,
+      keySource: "stored",
+      listed: true,
+      managed: true,
+      action: "rotate",
+      targetName: "SSH Agents",
+    })
+  })
+
+  test("gateway key rotation never touches a differently named user key and creates the dedicated SSH Agents key instead", async () => {
+    async function scenario({ rows, configuredKey }) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-agents-key-"))
+      const calls = []
+      let rotatedCount = 0
+      let nextId = 0x10
+      const rowFor = (r) => ({ state: "enabled", limit: "-", models: "all", accounts: "all", access: "full", ...r })
+      const table = rows.map(rowFor)
+      const format = (r) => `${r.id}  ${r.name}  ${r.state}  ${r.masked}  ${r.limit}  ${r.models}  ${r.accounts}  ${r.access}`
+      const runner = async (args) => {
+        calls.push(args)
+        if (args[0] !== "gateway-key") return { code: 1, stdout: "", stderr: `unexpected ${args.join(" ")}` }
+        if (args[1] === "list") {
+          const lines = table.map(format)
+          return { code: 0, stdout: `ID  NAME  STATE  GATEWAY KEY  LIMIT  MODELS  ACCOUNTS  ACCESS\n${lines.join("\n")}\n`, stderr: "" }
+        }
+        if (args[1] === "add") {
+          const secret = `sk-magpie-key-added${String(++nextId).padStart(4, "0")}`
+          table.push(
+            rowFor({
+              id: nextId.toString(16).padStart(24, "0"),
+              name: args[2],
+              masked: `sk-magpie-key-…${secret.slice(-6)}`,
+            })
+          )
+          return { code: 0, stdout: `${secret}\n`, stderr: "" }
+        }
+        if (args[1] === "rotate") {
+          const row = table.find((r) => r.id === args[2])
+          if (!row) return { code: 1, stdout: "", stderr: "no such key" }
+          const secret = `sk-magpie-key-rot${String(++rotatedCount).padStart(4, "0")}`
+          row.masked = `sk-magpie-key-…${secret.slice(-6)}`
+          return { code: 0, stdout: `${secret}\n`, stderr: "" }
+        }
+        return { code: 1, stdout: "", stderr: `unexpected ${args.join(" ")}` }
+      }
+      const svc = createService(
+        { port: 0, gatewayKey: configuredKey },
+        {
+          dataDir: path.join(dir, "data"),
+          configDir: path.join(dir, "cfg"),
+          port: 0,
+          magpieRunner: runner,
+          transportFactory: () => ({
+            async run() {
+              return { code: 0, stdout: "OK\n", stderr: "", timedOut: false }
+            },
+          }),
+          listModels: async () => ({ at: 0, models: [], error: "" }),
+          listAgentModels: async () => ({ at: 0, models: [], error: "" }),
+          requestAgentConfig: async () => ({ files: [] }),
+        }
+      )
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (req) => svc.handle(req) })
+      svc.port = server.port
+      const call = async (pathname, body) => {
+        const res = await fetch(`http://127.0.0.1:${server.port}${pathname}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { "x-magpie-ssh-token": svc.token, "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        })
+        return { status: res.status, data: await res.json() }
+      }
+      return {
+        calls,
+        table,
+        call,
+        stored: () => JSON.parse(fs.readFileSync(path.join(dir, "data", "gateway-key.json"), "utf8")),
+        close: () => {
+          server.stop(true)
+          fs.rmSync(dir, { recursive: true, force: true })
+        },
+      }
+    }
+
+    const externalSecret = "sk-magpie-key-user123456"
+    const externalRow = {
+      id: "aaaaaaaaaaaaaaaaaaaaaaaa",
+      name: "My laptop key",
+      masked: `sk-magpie-key-…${externalSecret.slice(-6)}`,
+    }
+
+    // No dedicated key yet: rotating creates "SSH Agents" and leaves the configured key alone.
+    const first = await scenario({ rows: [{ ...externalRow }], configuredKey: externalSecret })
+    try {
+      const before = await first.call("/api/gateway-key")
+      expect(before.data).toMatchObject({
+        configured: true,
+        keySource: "options",
+        name: "My laptop key",
+        managed: false,
+        action: "create",
+        targetName: "SSH Agents",
+      })
+      const created = await first.call("/api/gateway-key/rotate", {})
+      expect(created.status).toBe(200)
+      expect(created.data).toMatchObject({
+        ok: true,
+        created: true,
+        rotated: false,
+        action: "create",
+        managed: true,
+        name: "SSH Agents",
+        targetName: "SSH Agents",
+        configured: true,
+        keySource: "stored",
+      })
+      expect(first.calls.some((c) => c[0] === "gateway-key" && c[1] === "add" && c[2] === "SSH Agents")).toBe(true)
+      expect(first.calls.some((c) => c[0] === "gateway-key" && c[1] === "rotate")).toBe(false)
+      expect(first.table.find((r) => r.id === externalRow.id).masked).toBe(externalRow.masked)
+      expect(first.stored()).toMatchObject({ key: expect.stringMatching(/^sk-magpie-key-added/), optionKey: externalSecret })
+      const after = await first.call("/api/gateway-key")
+      expect(after.data).toMatchObject({
+        configured: true,
+        keySource: "stored",
+        name: "SSH Agents",
+        managed: true,
+        action: "rotate",
+        targetName: "SSH Agents",
+      })
+      const rotated = await first.call("/api/gateway-key/rotate", {})
+      expect(rotated.status).toBe(200)
+      expect(rotated.data).toMatchObject({
+        ok: true,
+        created: false,
+        rotated: true,
+        action: "rotate",
+        managed: true,
+        name: "SSH Agents",
+      })
+      expect(first.calls.some((c) => c[0] === "gateway-key" && c[1] === "rotate" && c[2] !== externalRow.id)).toBe(true)
+      expect(first.table.find((r) => r.id === externalRow.id).masked).toBe(externalRow.masked)
+    } finally {
+      first.close()
+    }
+
+    // A dedicated "SSH Agents" key already exists while the option points at another key:
+    // rotating picks the dedicated row, never the configured key's row.
+    const dedicatedRow = { id: "bbbbbbbbbbbbbbbbbbbbbbbb", name: "SSH Agents", masked: "sk-magpie-key-…oldold" }
+    const second = await scenario({ rows: [{ ...externalRow }, { ...dedicatedRow }], configuredKey: externalSecret })
+    try {
+      const res = await second.call("/api/gateway-key/rotate", {})
+      expect(res.status).toBe(200)
+      expect(res.data).toMatchObject({
+        ok: true,
+        created: false,
+        rotated: true,
+        action: "rotate",
+        managed: true,
+        name: "SSH Agents",
+      })
+      expect(second.calls.some((c) => c[0] === "gateway-key" && c[1] === "rotate" && c[2] === dedicatedRow.id)).toBe(true)
+      expect(second.calls.some((c) => c[0] === "gateway-key" && c[1] === "rotate" && c[2] === externalRow.id)).toBe(false)
+      expect(second.calls.some((c) => c[0] === "gateway-key" && c[1] === "add")).toBe(false)
+      expect(second.table.find((r) => r.id === externalRow.id).masked).toBe(externalRow.masked)
+    } finally {
+      second.close()
+    }
   })
 
   test("API validation errors and unsupported routes return JSON errors", async () => {

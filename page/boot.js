@@ -7,6 +7,7 @@
       initializing: "Initializing SSH Agents…",
       needKey: "Could not initialize SSH Agents. Reopen this page; if it still fails, set gatewayKey in Plugins → SSH Agents → Options.",
       invalidPort: "Invalid SSH Agents service port.",
+      insecure: "Cannot generate a secure page key: crypto.getRandomValues is unavailable.",
       failed: "Could not connect",
       fallback: "If the page does not open, copy this address into a browser on this computer:",
     },
@@ -17,6 +18,7 @@
       initializing: "正在初始化 SSH Agents…",
       needKey: "无法初始化 SSH Agents；请重新打开此页面，若仍失败，可在 Plugins → SSH Agents → Options 中手动设置 gatewayKey。",
       invalidPort: "SSH Agents 服务端口无效。",
+      insecure: "无法生成安全的页面密钥：crypto.getRandomValues 不可用。",
       failed: "连接失败",
       fallback: "如果页面没有打开，请把下面的地址复制到本机浏览器：",
     },
@@ -27,6 +29,7 @@
       initializing: "正在初始化 SSH Agents…",
       needKey: "無法初始化 SSH Agents；請重新開啟此頁面，若仍失敗，可在 Plugins → SSH Agents → Options 中手動設定 gatewayKey。",
       invalidPort: "SSH Agents 服務連接埠無效。",
+      insecure: "無法產生安全的頁面金鑰：crypto.getRandomValues 無法使用。",
       failed: "連線失敗",
       fallback: "如果頁面沒有開啟，請將下列位址複製到本機瀏覽器：",
     },
@@ -128,9 +131,9 @@
   }
 
   function randomHex(bytes) {
+    if (!globalThis.crypto?.getRandomValues) throw new Error(text.insecure);
     const out = new Uint8Array(bytes);
-    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(out);
-    else for (let i = 0; i < bytes; i++) out[i] = Math.floor(Math.random() * 256);
+    globalThis.crypto.getRandomValues(out);
     return [...out].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
 

@@ -24,6 +24,10 @@ describe("backend message localization", () => {
       ["magpie 命令超时", "magpie command timed out"],
       ["无法读取 /tmp/plugins.json：bad", "Cannot read /tmp/plugins.json: bad"],
       ["magpie gateway-key list 失败：boom", "magpie gateway-key list failed: boom"],
+      [
+        "未确认本机 Magpie 网关地址：密钥只会写入你确认的地址，请先在快速上手第 3 步或服务器设置中确认（候选：http://10.0.0.5:3425、http://192.168.1.10:3425）。",
+        "Gateway address not confirmed: the key is only written to an address you confirm; confirm it in Get started step 3 or in the server's settings first (candidates: http://10.0.0.5:3425, http://192.168.1.10:3425).",
+      ],
     ]
     for (const [zh, en] of samples) {
       expect(translateMessage(zh, "zh")).toBe(zh)
