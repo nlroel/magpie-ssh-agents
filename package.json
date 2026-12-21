@@ -1,7 +1,7 @@
 {
   "name": "magpie-ssh-agents",
   "version": "0.3.1",
-  "description": "Magpie page plugin: discover and manage coding agents on SSH servers from a Magpie Agents-style page",
+  "description": "Discover and manage coding agents on SSH servers from a Magpie-style Agents page",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -35,10 +35,11 @@
     "magpie": ">=0.1.5054"
   },
   "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDxyZWN0IHg9IjIuNSIgeT0iNCIgd2lkdGg9IjE5IiBoZWlnaHQ9IjE2IiByeD0iMy4yIi8+CiAgPHBhdGggZD0iTTYuNCA5LjQgOS42IDEybC0zLjIgMi42Ii8+CiAgPHBhdGggZD0iTTExLjggMTVoNS40Ii8+CiAgPGNpcmNsZSBjeD0iMTcuMiIgY3k9IjcuNiIgcj0iMS4xIiBmaWxsPSJjdXJyZW50Q29sb3IiIHN0cm9rZT0ibm9uZSIvPgo8L3N2Zz4K",
     "name": "SSH Agents",
     "summary": {
-      "en": "Discover and manage coding agents on SSH servers from a Magpie Agents-style page",
-      "zh": "在仿 Magpie Agents 风格的页面中自动发现并管理 SSH 服务器上的 coding agent"
+      "en": "Discover and manage coding agents on SSH servers from a Magpie-style Agents page",
+      "zh": "在 Magpie 风格的 Agents 页面中管理 SSH 服务器上的 coding agent"
     },
     "page": {
       "title": "SSH Agents",
