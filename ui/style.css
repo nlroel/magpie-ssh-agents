@@ -3861,7 +3861,7 @@ svg.agent-icon {
   align-items: center;
 }
 .profiles-left {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -4280,15 +4280,26 @@ svg.agent-icon {
   padding: 8px 2px;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .profiles {
-    align-items: flex-start;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .profiles-left {
+    flex: none;
+    width: 100%;
   }
   .profiles-gw {
-    width: 100%;
+    width: auto;
     margin-left: 0;
-    padding-top: 4px;
+    padding-top: 0;
+    justify-content: flex-start;
+    flex-wrap: wrap;
   }
+}
+
+@media (max-width: 600px) {
   .server-row {
     flex-wrap: wrap;
     align-items: flex-start;

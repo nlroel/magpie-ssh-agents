@@ -2789,10 +2789,10 @@
         ? t("keyConfirmRotateName", { name: targetName })
         : t("keyConfirmCreateName", { name: targetName })
       : idle
-    const pillText = `${hasKey ? t("keyReady") : t("keyMissing")}${hasKey && key.name ? ` · ${key.name}` : ""}`
+    const pillText = hasKey ? t("keyReady") : t("keyMissing")
+    const pillTitle = key.cliError || (hasKey && key.name ? `${pillText} · ${key.name}` : pillText)
     return `<div class="profiles-gw">
-      <span class="key-pill ${hasKey ? "ok" : "err"}" title="${esc(key.cliError || (hasKey ? key.name || "" : ""))}"><i class="key-dot"></i>${esc(pillText)}</span>
-      <span class="bar-sep" aria-hidden="true"></span>
+      <span class="key-pill ${hasKey ? "ok" : "err"}" title="${esc(pillTitle)}"><i class="key-dot"></i>${esc(pillText)}</span>
       <button type="button" class="tool-btn gw-rotate${armed ? " danger armed" : ""}" data-action="rotate-key" ${busy ? "disabled" : ""} title="${esc(label)}">${busy ? `<span class="spin"></span><span>${esc(t("keyRotating"))}</span>` : `${uiSvg("rotateKey")}<span>${esc(label)}</span>`}</button>
     </div>`
   }
